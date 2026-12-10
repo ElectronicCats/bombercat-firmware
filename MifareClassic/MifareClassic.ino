@@ -171,11 +171,13 @@ static const uint8_t MIFARE_CHECK_DICT_COUNT =
 // store and the --keys override are capped so both stay in bounded RAM.
 //
 // The confirmed-key pool (MIFARE_CHECK_KNOWN_MAX) holds THREE kinds of key:
-// the persisted key-store (up to MIFARE_KEYSTORE_MAX = 32), the keys confirmed
+// the persisted key-store (up to MIFARE_KEYSTORE_MAX = 64), the keys confirmed
 // during the current sweep (up to 2 per sector, so 32 for a 1K card), and
-// their slack. 96 leaves room for all of them at once; with an empty key-store
-// the pool holds exactly the same keys as the baseline, so the
-// `attempts <= 66` pin is unaffected.
+// their slack. 96 leaves room for all of them at once — a full 64-key store
+// plus 32 live-confirmed keys lands on exactly 96, no slack to spare, which is
+// why MIFARE_KEYSTORE_MAX is not raised past 64 without also raising this cap
+// (plan Fase 3). With an empty key-store the pool holds exactly the same keys
+// as the baseline, so the `attempts <= 66` pin is unaffected.
 static const uint8_t MIFARE_CHECK_DEFAULT_SECTORS = 16;
 static const uint8_t MIFARE_CHECK_MAX_SECTORS = 32;
 static const uint8_t MIFARE_CHECK_MAX_KEYS = 64;  // --keys override cap
