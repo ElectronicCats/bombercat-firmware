@@ -35,7 +35,8 @@
  * not part of the embedded dictionary live in QSPI (through ConfigStore's
  * TDBStore), so they survive a reset and feed the dictionary sweep - both
  * `mifare check` and the on-detection auto-probe - without recompiling the
- * firmware. `mifare keys add/remove/list/clear` manage it, and
+ * firmware. `mifare keys add/import/remove/list/clear` manage it (`import`
+ * batch-loads a whole dictionary from serial, one key per line), and
  * `mifare keys autostore on` makes a sweep persist the custom keys it
  * confirms. The stored keys are tried BEFORE the embedded dictionary
  * (custom-first fusion); with an empty store the sweep is
@@ -823,6 +824,54 @@ static bool parseHexBytes(const char *hex, uint8_t *out,
   return true;
 }
 
+// Per-line wait for `mifare keys import`: generous for a human pasting/typing,
+// bounded so a stray `import` with no follow-up does not hang the board.
+static const uint32_t MIFARE_IMPORT_LINE_TIMEOUT_MS = 30000;
+
+// Read one line from the host stream for `mifare keys import` batch mode.
+// Blocks (with a per-line timeout) until end-of-line, strips a trailing '\r'
+// from a CR-LF / LF-CR pair, and null-terminates `buf`. Returns the line
+// length, or -1 on timeout. An over-long line is truncated to `max-1` (the
+// extra chars are drained to the newline): import keys are 12 chars, so a long
+// line is malformed input the caller rejects anyway.
+//
+// It reads Serial directly (the same stream control owns): poll() hands this
+// handler the first line and leaves the following lines unread in the RX FIFO,
+// so draining them here is safe. Unlike poll(), a blank line is NOT swallowed
+// here — it is the import terminator.
+// ponytail: blocks the main loop (standalone trigger, sessions) for up to the
+// timeout per line; fine for a host/user-driven batch op, not for the field.
+static int readImportLine(char *buf, size_t max, uint32_t timeoutMs) {
+  size_t len = 0;
+  uint32_t deadline = millis() + timeoutMs;
+  for (;;) {
+    if (Serial.available() <= 0) {
+      if ((int32_t)(millis() - deadline) >= 0)
+        return -1;
+      continue;
+    }
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      // Swallow the paired char of a CR-LF / LF-CR, if it arrives promptly
+      // (the two bytes are sent together), so it does not read as a blank line.
+      char pair = (c == '\r') ? '\n' : '\r';
+      uint32_t until = millis() + 3;
+      while ((int32_t)(millis() - until) < 0) {
+        if (Serial.available() > 0) {
+          if (Serial.peek() == pair)
+            Serial.read();
+          break;
+        }
+      }
+      buf[len] = '\0';
+      return (int)len;
+    }
+    if (len < max - 1)
+      buf[len++] = c;
+    // else: drop the overflow char, keep scanning for the newline
+  }
+}
+
 // "A"/"a" -> MIFARE_KEY_A, "B"/"b" -> MIFARE_KEY_B.
 static bool parseKeyType(const char *tok, uint8_t *keyType) {
   if (tok == nullptr || tok[0] == '\0' || tok[1] != '\0') {
@@ -1081,6 +1130,14 @@ void emitKnownKeys() {
     replyKv(key,
             String("custom ") + TagReader::hexCompact(mifareKeys.keys[i], 6));
   }
+  // Store usage, so the user knows how much dictionary capacity is left. A
+  // distinct key (not "mifare_key<i>"), so the host's "while mifare_key{i} in
+  // data" listing loop skips it — additive, no host change needed.
+  char usage[48];
+  snprintf(usage, sizeof(usage), "stored=%u capacity=%u free=%u",
+           (unsigned)mifareKeys.count, (unsigned)MIFARE_KEYSTORE_MAX,
+           (unsigned)(MIFARE_KEYSTORE_MAX - mifareKeys.count));
+  replyKv("mifare_keys", usage);
   replyOk();
 }
 
@@ -2707,8 +2764,11 @@ void handleMifareCheck(char *args) {
 // --- `mifare keys ...` persistent key-store ------------------------
 //
 // `mifare keys`                     -> list the built-in + stored keys
-// `mifare keys list`                -> same
+// `mifare keys list`                -> same (ends with :mifare_keys stored/cap)
 // `mifare keys add <key_hex12>`     -> persist a custom key (survives a reset)
+// `mifare keys import`              -> batch-load a dictionary: one hex12 key
+//                                       per line until a blank line or ".",
+//                                       one flash write, reports the counts
 // `mifare keys remove <key_hex12|index>` -> drop a stored key
 // `mifare keys clear`               -> drop every stored key
 // `mifare keys autostore on|off`    -> auto-persist the custom keys a sweep
@@ -2772,6 +2832,60 @@ void handleMifareKeys(char *args) {
     replyOk(String("added ") + TagReader::hexCompact(key, 6));
     // The dictionary just changed: the cached sweep used the old one.
     sweepCacheInvalidate();
+    return;
+  }
+
+  if (strcmp(sub, "import") == 0) {
+    // Batch load the user's dictionary: read one 12-hex-digit key per line
+    // until a terminator (a blank line or a line that is just "."). Dedup and
+    // cap are reused from mifareKeyStoreAdd; the whole batch is accumulated in
+    // a working copy and persisted with a SINGLE flash write at the end (wear).
+    // The prompt below is a plain log line (no :/+/- marker), so the host CLI
+    // ignores it and still sees exactly one +OK terminating the command.
+    Serial.println(
+        "paste one key per line (12 hex digits); end with '.' or a blank line");
+    MifareKeyStore working = mifareKeys;
+    unsigned added = 0, duplicate = 0, rejected = 0, full = 0;
+    char line[24];
+    for (;;) {
+      int n = readImportLine(line, sizeof(line), MIFARE_IMPORT_LINE_TIMEOUT_MS);
+      if (n < 0) {
+        // Timed out mid-stream: abort atomically, persist nothing.
+        replyErr("import timed out; nothing stored");
+        return;
+      }
+      if (n == 0 || (n == 1 && line[0] == '.'))
+        break; // terminator
+      uint8_t key[6];
+      if (!parseHexBytes(line, key, 6)) {
+        rejected++; // not exactly 12 hex digits
+        continue;
+      }
+      if (keyInSet(MIFARE_CHECK_DICT, MIFARE_CHECK_DICT_COUNT, key) ||
+          mifareKeyStoreIndexOf(working, key) >= 0) {
+        duplicate++;
+        continue;
+      }
+      if (!mifareKeyStoreAdd(working, key)) {
+        full++; // store is full; keep draining to the terminator
+        continue;
+      }
+      added++;
+    }
+    if (added > 0) {
+      MifareKeyStore backup = mifareKeys;
+      mifareKeys = working;
+      if (!mifareKeyStoreSave(config, mifareKeys)) {
+        mifareKeys = backup; // keep RAM and flash in sync
+        replyErr("could not persist the key store (flash write failed)");
+        return;
+      }
+      // The dictionary just changed: the cached sweep used the old one.
+      sweepCacheInvalidate();
+    }
+    replyOk(String("import added=") + added + " duplicate=" + duplicate +
+            " rejected=" + rejected + " full=" + full + " count=" +
+            (unsigned)mifareKeys.count + "/" + (unsigned)MIFARE_KEYSTORE_MAX);
     return;
   }
 
@@ -2877,8 +2991,8 @@ void handleMifareKeys(char *args) {
     return;
   }
 
-  replyErr("usage: mifare keys [list|add <key_hex12>|remove <key_hex12|index>"
-           "|clear|autostore [on|off]]");
+  replyErr("usage: mifare keys [list|add <key_hex12>|import|remove "
+           "<key_hex12|index>|clear|autostore [on|off]]");
 }
 
 // `mifare timing [reset]` -> :mifare_timing attempts=… reselects=… auth_ms=…
