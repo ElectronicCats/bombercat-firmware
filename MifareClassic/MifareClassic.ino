@@ -105,6 +105,11 @@ static MifareResultRecord mifareResultBuild;
 // True when the flash is usable: without it there is nowhere to keep the
 // results, and the firmware says so instead of failing silently.
 static bool mifareResultsReady = false;
+// True when ConfigStore's TDBStore mounted. The key-store shares that store,
+// so a mount failure means no key can be recorded this boot - said out loud
+// (see handleMifareKeys) instead of a confusing "flash write failed" per key.
+// Same root as mifareResultsReady (one config.begin()).
+static bool mifareFlashReady = false;
 
 // Block read back on every Mifare Classic detection for the legacy ":mifare"
 // session-open signal event (see probeMifareBlock()), matching
@@ -450,6 +455,7 @@ void setup() {
   // of failing silently.
   mifareKeyStoreInit(mifareKeys);
   if (config.begin()) {
+    mifareFlashReady = true;
     if (mifareKeyStoreLoad(config, mifareKeys)) {
       Serial.print("Mifare key-store: ");
       Serial.print(mifareKeys.count);
@@ -1072,6 +1078,13 @@ void emitKnownKeys() {
            (unsigned)mifareKeys.count, (unsigned)MIFARE_KEYSTORE_MAX,
            (unsigned)(MIFARE_KEYSTORE_MAX - mifareKeys.count));
   replyKv("mifare_keys", usage);
+  // Empty store: point the operator at how to record their dictionary. A plain
+  // log line (no :/+/- marker), so the host's listing parser ignores it.
+  if (mifareKeys.count == 0) {
+    Serial.println(
+        "no keys recorded; add with 'mifare keys add <hex12>' or batch-load "
+        "with 'mifare keys import'");
+  }
   replyOk();
 }
 
@@ -1474,6 +1487,20 @@ static void emitMifareSessionSignal(uint32_t tsMs, const String &uidHex,
   emitMifareEvent(tsMs, uidHex, MIFARE_PROBE_BLOCK, nullptr, 0, "auth_fail");
 }
 
+// With an empty key-store the firmware has nothing to sweep with. Standalone
+// mode says so plainly - on serial, and on the LED with the same "nothing"
+// fast strobe a dry run uses (legend in the trigger section) - instead of
+// dumping a card it cannot open. Returns true when it handled the empty store;
+// the caller must then NOT sweep or dump.
+static bool mifareNoKeysStandalone() {
+  if (mifareKeys.count > 0) {
+    return false;
+  }
+  Serial.println(":mifare_trigger error no-keys");
+  mifareLed.blinkTimes(6, 80, 80);
+  return true;
+}
+
 // Complete on-detection auto-probe. Where the original probe tried
 // only 3 keys as Key A against a single block, this runs the full sweep:
 // Key A AND Key B across every default-card sector's header, over the user's
@@ -1488,6 +1515,15 @@ static void emitMifareSessionSignal(uint32_t tsMs, const String &uidHex,
 // did (no regression); a fully unknown card yields auth_fail. Read-only — never
 // writes automatically.
 void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
+  // Empty store: the sweep has nothing to try. Say so once, plainly, instead
+  // of streaming 16 blank sectors as if the card were simply unknown. The
+  // sweep still runs (recovering nothing) and the session signal still fires
+  // below, so the host's REPL stays usable and `mifare keys import/add` can
+  // record a dictionary.
+  if (mifareKeys.count == 0) {
+    Serial.println(":mifare_check_note no-keys");
+  }
+
   // Confirmed-key reuse store, seeded with the key-store. The key-store is also
   // the list the sweep runs over.
   uint8_t known[MIFARE_CHECK_KNOWN_MAX][6];
@@ -1540,7 +1576,10 @@ void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
     if (oneShot) {
       Serial.println(":mifare_trigger run");
     }
-    runStandaloneChain();
+    // With no keys recorded there is nothing to dump: signal it, do not sweep.
+    if (!mifareNoKeysStandalone()) {
+      runStandaloneChain();
+    }
   }
 
   // Persist any custom key the sweep just confirmed (opt-in; at most one
@@ -2261,7 +2300,10 @@ void handleMifareResults(char *args) {
 //
 //   1 long pulse  -> the card came off fully (every swept sector recovered)
 //   2 slow pulses -> partial: some sectors cracked, some stayed holes
-//   fast strobe   -> nothing recovered (or the card left mid-dump)
+//   fast strobe   -> nothing recovered (or the card left mid-dump), AND the
+//                    empty-store case: no keys recorded to sweep with, so
+//                    nothing is swept (serial says ":mifare_trigger error
+//                    no-keys"; record a dictionary with `mifare keys import`).
 //
 // Everything here is non-blocking: the button is polled on every loop()
 // iteration, and the LED is driven by the same scheduler the host's
@@ -2331,6 +2373,12 @@ static void onTriggerShort() {
     // the same session.
     Serial.println(":mifare_trigger ignored busy");
     mifareLed.blinkTimes(3, 60, 60);
+    return;
+  }
+
+  // Nothing recorded to sweep with: refuse both the in-field sweep and arming
+  // the one-shot, with a clear LED/serial cue, rather than a silent no-op.
+  if (mifareNoKeysStandalone()) {
     return;
   }
 
@@ -2538,6 +2586,16 @@ void handleMifareCheck(char *args) {
     }
   }
 
+  // An empty key-store means the sweep has nothing to try: answer with an
+  // explicit error pointing at how to record keys, instead of a silent
+  // "0 keys / every sector blank". `--keys` provides its own list (dictCount
+  // is already > 0 there, and 0 was rejected above), so it is exempt.
+  if (dictCount == 0) {
+    replyErr("no keys recorded; use 'mifare keys import' or "
+             "'mifare keys add <hex12>'");
+    return;
+  }
+
   // Confirmed-key reuse store, ordered by first confirmation (known-first),
   // seeded with the persisted key-store so those keys are tried first.
   uint8_t known[MIFARE_CHECK_KNOWN_MAX][6];
@@ -2725,6 +2783,15 @@ void handleMifareKeys(char *args) {
   char *sub = nextArg(&args);
   if (sub == nullptr || strcmp(sub, "list") == 0) {
     emitKnownKeys();
+    return;
+  }
+
+  // Every sub-command below records or changes the store, which needs the
+  // flash. If the TDBStore never mounted, say the store is unavailable rather
+  // than letting each write fail later with a terse "flash write failed".
+  if (!mifareFlashReady) {
+    replyErr("key-store unavailable (flash init failed); keys cannot be "
+             "recorded on this boot");
     return;
   }
 
