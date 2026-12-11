@@ -5,7 +5,8 @@
  * enters the field, reports its UID over USB serial as a structured ":tag"
  * event (same wire format as DetectTags), then runs the complete on-detection
  * auto-probe: the full
- * sweep over the user's key-store - Key A AND Key B across every default-card sector's header
+ * sweep over the user's key-store - Key A AND Key B across every default-card
+ * sector's header
  * - streaming each sector's recovered keys as ":mifare_check_sN" lines, and
  * finally a single ":mifare" block event (Decision 3, MIFARE_CLASSIC_PLAN.md -
  * a distinct event type from ":tag" so TagParser stays UID-only) that doubles
@@ -118,7 +119,6 @@ static bool mifareFlashReady = false;
 // sweeps the user's key-store over every sector, so keeping a second, smaller
 // key table would only duplicate it (restriction #3).
 static const uint8_t MIFARE_PROBE_BLOCK = 4;
-
 
 // `mifare check` sweep bounds. Sectors default to a 1K card; the max matches
 // the host's `sector * 4` first-block mapping (1K = 16, 2K = 32 sectors — 4K's
@@ -1536,9 +1536,8 @@ void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
   ctx.haveKeyA = false;
 
   if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, mifareKeys.keys,
-                   mifareKeys.count, known, &knownCount,
-                   autoProbeSectorSink, &ctx, &attempts, &naive,
-                   &recovered) == SWEEP_CARD_REMOVED) {
+                   mifareKeys.count, known, &knownCount, autoProbeSectorSink,
+                   &ctx, &attempts, &naive, &recovered) == SWEEP_CARD_REMOVED) {
     // Card lifted mid-probe: emit the signal so the host stops waiting, then
     // let handleTagDetected() open the session — its idle/removal poll notices
     // the absent card and re-arms discovery.
@@ -2351,9 +2350,8 @@ static bool runFieldSweepNow() {
   ctx.haveKeyA = false;
 
   if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, mifareKeys.keys,
-                   mifareKeys.count, known, &knownCount,
-                   autoProbeSectorSink, &ctx, &attempts, &naive,
-                   &recovered) == SWEEP_CARD_REMOVED) {
+                   mifareKeys.count, known, &knownCount, autoProbeSectorSink,
+                   &ctx, &attempts, &naive, &recovered) == SWEEP_CARD_REMOVED) {
     return false;
   }
 

@@ -30,14 +30,15 @@
 // entries = 384 B of key data (POD = 3 + 64*6 = 387 B), still a single tiny
 // flash record.
 //
-// Why 64 and not more: 64 is the largest capacity that still fits the sweep's confirmed-key reuse pool
-// (MIFARE_CHECK_KNOWN_MAX = 96 in MifareClassic.ino), so every stored key is
-// always seeded into the sweep (seedKnownFromStore) and 32 slots stay free for
-// keys the sweep confirms live. Growing past that is NOT a flash problem (the
-// W25Q region has ~1.9 MB free) but a sweep-pool and sweep-TIME one — every
-// wrong key HALTs the card — so it waits on raising that pool cap and a
-// sweep-time measurement on the board.
-// ponytail: capacity floor; raise together with MIFARE_CHECK_KNOWN_MAX once sweep time is measured on-device
+// Why 64 and not more: 64 is the largest capacity that still fits the sweep's
+// confirmed-key reuse pool (MIFARE_CHECK_KNOWN_MAX = 96 in MifareClassic.ino),
+// so every stored key is always seeded into the sweep (seedKnownFromStore) and
+// 32 slots stay free for keys the sweep confirms live. Growing past that is NOT
+// a flash problem (the W25Q region has ~1.9 MB free) but a sweep-pool and
+// sweep-TIME one — every wrong key HALTs the card — so it waits on raising that
+// pool cap and a sweep-time measurement on the board. ponytail: capacity floor;
+// raise together with MIFARE_CHECK_KNOWN_MAX once sweep time is measured
+// on-device
 static const uint8_t MIFARE_KEYSTORE_MAX = 64;
 
 // Layout version of the persisted record. Bumped 1 -> 2 when the capacity grew
