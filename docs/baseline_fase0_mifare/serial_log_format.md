@@ -76,7 +76,7 @@ consolidada (`modules/tags/mifare/device_sweep.py` en `bombercat-tools`).
   contesta sin datos de barrido, el host cae al barrido comando-a-comando
   (fallback) en modo `auto`, y falla con un error claro en modo `device`.
 - La auto-prueba de la Fase 2 emite las mismas líneas `:mifare_check_sN` pero
-  **sin** línea de stat: es un barrido distinto (diccionario embebido, sin
+  **sin** línea de stat: es un barrido distinto (sobre el key‑store del usuario, sin
   `--keys`), no la respuesta del comando `mifare check`.
 
 ### lectura de trailer (Fase 4, tarea 4.4 — implementado)
@@ -151,6 +151,20 @@ con la Key B ya rellena (el host se queda con la última línea por sector):
   Con estas cifras se puede comparar el barrido del host con el on-device
   **sin cronómetro**: los dos emiten el mismo número de autenticaciones, así
   que la diferencia se atribuye al reparto, no a una impresión.
+
+### almacén vacío — guard y nota (Fase 4)
+
+Como el firmware no trae claves, un almacén recién flasheado está **vacío**. El barrido no
+baraja 16 sectores en blanco como si la tarjeta fuera desconocida:
+
+- **`mifare check` (comando explícito del host):** se rechaza antes de empezar con
+  `-ERR no keys recorded; use 'mifare keys import' or 'mifare keys add <hex12>'`. `--keys`
+  aporta su propia lista y queda exento.
+- **Auto‑probe en detección (sin PC, o la prueba automática al detectar):** emite una sola
+  línea de nota, `:mifare_check_note no-keys`, antes del bloque `:mifare`. Es **aditiva** (no
+  una línea `:clave valor` que el host colecte), así que el host actual la ignora; la sesión
+  y el resto del contrato siguen igual, para que `mifare keys import/add` pueda grabar un
+  diccionario.
 
 ### `mifare timing [reset]` (Fase 4, Sesión 11)
 
@@ -403,31 +417,35 @@ es que el operador conserva las últimas N tarjetas, no que la flash dure más.
 ### Listado — `mifare keys` (o `mifare keys list`)
 
 ```
-:mifare_key0 default_ff FFFFFFFFFFFF
-:mifare_key1 default_00 000000000000
-:mifare_key2 default_a0a1a2 A0A1A2A3A4A5
-:mifare_key3 custom 112233445566
-:mifare_key4 custom A1B2C3D4E5F6
+:mifare_key0 custom 112233445566
+:mifare_key1 custom A1B2C3D4E5F6
+:mifare_keys stored=2 capacity=64 free=62
 +OK
 ```
 
-- **Un único índice correlativo**: `:mifare_key0..2` son las claves compiladas en el
-  firmware; `:mifare_key3..` son las guardadas en QSPI, en el orden en que se añadieron.
-- El host las lee con un bucle `while f"mifare_key{i}" in data` (ver
-  `bombercat-tools/modules/tags/mifare/cli.py`), así que **las claves guardadas
-  aparecen en la tabla del host sin ningún cambio en el host**.
-- Con el almacén vacío la salida es exactamente la de antes (3 líneas): sin
-  regresión para el host actual.
-- No hace falta tarjeta: el key-store es una ajustes del dispositivo.
+- **El firmware no trae ninguna clave.** Todas las líneas `:mifare_key{i}` son claves
+  **del usuario** (nombre `custom`), guardadas en QSPI, indexadas correlativamente
+  **desde 0** en el orden en que se añadieron. No hay claves compiladas en los índices
+  `0..2`: ese contrato de la Fase 3 temprana ya no existe.
+- `:mifare_keys stored=N capacity=64 free=M` — **línea aditiva** con el uso del almacén
+  (cuántas claves caben todavía). Usa una clave distinta de `mifare_key{i}`, así que el
+  bucle de listado del host `while f"mifare_key{i}" in data` (ver
+  `bombercat-tools/modules/tags/mifare/cli.py`) la **ignora**: no requiere cambio en el host.
+- **Almacén vacío** → no se emite ninguna línea `:mifare_key{i}`; solo
+  `:mifare_keys stored=0 capacity=64 free=64`, una línea de log sin marcador que guía al
+  operador (`no keys recorded; add with 'mifare keys add <hex12>' or batch-load with
+  'mifare keys import'`) y `+OK`.
+- No hace falta tarjeta: el key-store es un ajuste del dispositivo.
 
 ### Mutaciones
 
 | Comando | Salida | Notas |
 |---|---|---|
-| `mifare keys add <key_hex12>` | `+OK added 112233445566` | 12 hex chars. Rechaza duplicados y claves ya presentes en el diccionario embebido (`-ERR key is already in the built-in dictionary`). |
+| `mifare keys add <key_hex12>` | `+OK added 112233445566` | 12 hex chars. Rechaza duplicados (`-ERR key is already stored`). |
+| `mifare keys import <keyfile>` | `+OK import added=3 duplicate=0 rejected=0 full=0 count=3/64` | Carga por lotes **en streaming**: el host manda comando + N líneas hex12 + `.`, y la placa persiste con **una sola escritura de flash**. El resumen cuenta nuevas / duplicadas en este lote / rechazadas (no‑hex) / descartadas por almacén lleno, y el total `count=n/64`. |
 | `mifare keys remove <key_hex12>` | `+OK removed 112233445566` | Por valor. |
-| `mifare keys remove <index>` | `+OK removed 112233445566` | Por índice **del listado**: `0..2` son las claves compiladas (no se pueden borrar → `-ERR built-in default keys cannot be removed`), `3+` son las guardadas. |
-| `mifare keys clear` | `+OK key store cleared` | Borra todas las claves guardadas (las compiladas no se tocan). |
+| `mifare keys remove <index>` | `+OK removed 112233445566` | Por índice **del listado** (`0..`), todas guardadas por el usuario. Fuera de rango → `-ERR index out of range`. |
+| `mifare keys clear` | `+OK key store cleared` | Borra todas las claves guardadas. Almacén ya vacío → `+OK key store is already empty`. |
 | `mifare keys autostore [on\|off]` | `+OK autostore on` | Persiste automáticamente las claves **propias** que un barrido confirme. El flag persiste con el almacén. |
 
 Un argumento de 12 caracteres se interpreta SIEMPRE como clave hex; cualquier otro
@@ -436,37 +454,44 @@ argumento numérico se interpreta como índice del listado.
 ### Errores
 
 ```
--ERR key is already in the built-in dictionary
 -ERR key is already stored
 -ERR key store is full
 -ERR key is not in the key store
--ERR built-in default keys cannot be removed
 -ERR index out of range
 -ERR could not persist the key store (flash write failed)
+-ERR key-store unavailable (flash init failed); keys cannot be recorded
 ```
 
-### Política de fusión con el diccionario (Tarea 3.5)
+No hay refusals de "built-in dictionary" ni "built-in default keys cannot be removed": el
+firmware no trae claves, así que no hay nada compilado que proteger.
 
-**Custom-first.** Las claves guardadas se prueban **antes** del diccionario embebido
-de 32 claves: una clave que el usuario añadió porque abrió una tarjeta en el campo
-es una apuesta mucho mejor que un valor por defecto genérico. Las claves que el
-barrido va confirmando se anexan después, conservando el reuso *known-first*.
+### Fuente de claves del barrido
 
-Con el almacén **vacío** el barrido es bit a bit el de la Fase 1, así que el pin
-`attempts <= 66` (card_1k) se mantiene.
+**El almacén del usuario es la única fuente.** El barrido (`mifare check` y el auto‑probe
+en detección) itera exactamente las claves guardadas, en orden de listado; las que el
+barrido va confirmando se reutilizan *known-first* dentro de ese mismo barrido. No hay
+diccionario embebido que fusionar.
+
+Con el almacén **vacío** no hay nada que probar (ver **Fase 4** abajo): `mifare check`
+responde `-ERR no keys recorded …` y el auto‑probe emite `:mifare_check_note no-keys` en
+vez de barrer 16 sectores en blanco. Con claves cargadas que repliquen la baseline
+(card_1k) el pin `attempts <= 66` se mantiene (verificado en placa, Sesión 8).
 
 ### Persistencia y desgaste (Tarea 3.7)
 
 - Un único registro TDBStore (`"mifarekeys"`) sobre la **misma** instancia de
   `ConfigStore` (montar un segundo `FlashIAPBlockDevice` sobre la misma región
   colisionaría).
-- El registro es un POD de tamaño fijo (195 B) con un byte de versión: un registro
-  de otra versión se rechaza y el almacén arranca vacío, en vez de leerse mal.
+- El registro es un POD de tamaño fijo (387 B: 3 + 64×6, capacidad 64, layout v2) con un
+  byte de versión: un registro de otra versión se rechaza y el almacén arranca vacío, en
+  vez de leerse mal. Por eso un **update de firmware** que cambie el layout obliga a
+  re‑grabar el diccionario.
 - `add`/`remove`/`clear` reescriben el registro completo → **una escritura de flash
   por comando**, y **ninguna** si el comando no cambia nada (p. ej. `autostore on`
   cuando ya estaba `on`).
 - El primer arranque tras flashear formatea el TDBStore: puede tardar unos cientos
   de ms. Conviene hacerlo con el lector en reposo.
 - `autostore` (Tarea 3.6) escribe **como máximo una vez por barrido**, y solo si
-  confirmó alguna clave nueva **fuera** del diccionario (las del diccionario no se
-  guardan: ya están cubiertas).
+  confirmó alguna clave nueva que **no estuviera ya** en el almacén.
+- `import` carga N claves en una **única** escritura de flash (acumula en RAM y guarda al
+  final), no una por clave.

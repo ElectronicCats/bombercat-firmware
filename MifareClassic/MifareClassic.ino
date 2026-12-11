@@ -5,7 +5,8 @@
  * enters the field, reports its UID over USB serial as a structured ":tag"
  * event (same wire format as DetectTags), then runs the complete on-detection
  * auto-probe: the full
- * dictionary sweep - Key A AND Key B across every default-card sector's header
+ * sweep over the user's key-store - Key A AND Key B across every default-card
+ * sector's header
  * - streaming each sector's recovered keys as ":mifare_check_sN" lines, and
  * finally a single ":mifare" block event (Decision 3, MIFARE_CLASSIC_PLAN.md -
  * a distinct event type from ":tag" so TagParser stays UID-only) that doubles
@@ -31,15 +32,14 @@
  * control.poll() - and therefore the host's handshake - for as long as a
  * forgotten card sat on the reader (see beginCardRemovalWait()).
  *
- * A PERSISTENT key-store holds the user-curated Mifare keys that are
- * not part of the embedded dictionary live in QSPI (through ConfigStore's
- * TDBStore), so they survive a reset and feed the dictionary sweep - both
- * `mifare check` and the on-detection auto-probe - without recompiling the
- * firmware. `mifare keys add/remove/list/clear` manage it, and
- * `mifare keys autostore on` makes a sweep persist the custom keys it
- * confirms. The stored keys are tried BEFORE the embedded dictionary
- * (custom-first fusion); with an empty store the sweep is
- * bit-identical to the baseline.
+ * A PERSISTENT key-store holds the user's own Mifare keys in QSPI (through
+ * ConfigStore's TDBStore), so they survive a reset. It is the ONLY key source
+ * the dictionary sweep uses - both `mifare check` and the on-detection
+ * auto-probe. The firmware ships no key. `mifare keys add/import/remove/list/
+ * clear` manage it (`import` batch-loads a whole dictionary from serial, one
+ * key per line), and `mifare keys autostore on` makes a sweep persist the
+ * keys it confirms that were not already swept. With an empty store the sweep
+ * has nothing to try.
  *
  * The FIELD TRIGGER: the board's user button (SW2,
  * "GPIO" in the BOM, on RP2040 GPIO17 = Arduino D5) starts the standalone
@@ -78,12 +78,10 @@ BomberCatControl control(Serial, BOMBERCAT_FW_VERSION, BOMBERCAT_FW_NAME);
 
 static bool tagSessionActive = false; // drives control.state()
 
-// Persistent key-store: user-curated Mifare Classic keys kept in
-// QSPI through ConfigStore's TDBStore, so they survive a reset and feed the
-// dictionary sweep (both `mifare check` and the on-detection auto-probe)
-// without recompiling the firmware. Only custom keys live here - the 32-key
-// embedded dictionary (MIFARE_CHECK_DICT) is compiled in and needs no
-// persistence.
+// Persistent key-store: the user's own Mifare Classic keys, kept in
+// QSPI through ConfigStore's TDBStore so they survive a reset. It is the ONLY
+// key source the dictionary sweep (`mifare check` and the on-detection
+// auto-probe) uses: the firmware ships no key of its own.
 ConfigStore config;
 MifareKeyStore mifareKeys;
 
@@ -108,74 +106,32 @@ static MifareResultRecord mifareResultBuild;
 // True when the flash is usable: without it there is nowhere to keep the
 // results, and the firmware says so instead of failing silently.
 static bool mifareResultsReady = false;
+// True when ConfigStore's TDBStore mounted. The key-store shares that store,
+// so a mount failure means no key can be recorded this boot - said out loud
+// (see handleMifareKeys) instead of a confusing "flash write failed" per key.
+// Same root as mifareResultsReady (one config.begin()).
+static bool mifareFlashReady = false;
 
 // Block read back on every Mifare Classic detection for the legacy ":mifare"
 // session-open signal event (see probeMifareBlock()), matching
 // ElectronicCats-PN7150's MifareClassic_read_block.ino example default. The
 // auto-probe retired the old 3-key MIFARE_PROBE_KEYS table: the auto-probe now
-// sweeps the shared MIFARE_CHECK_DICT below over every sector, so keeping a
-// second, smaller key table would only duplicate the dictionary (restriction
-// #3).
+// sweeps the user's key-store over every sector, so keeping a second, smaller
+// key table would only duplicate it (restriction #3).
 static const uint8_t MIFARE_PROBE_BLOCK = 4;
-
-// Compact embedded default-key dictionary for the on-device `mifare check`
-// dictionary sweep (Plan de Implementación Firmware MIFARE). Ordered
-// *known-first*, mirroring the FRONT of the host's bundled dictionary
-// (bombercat-tools/.../data/mifare_default_keys.keys) so the per-slot early cut
-// resolves the same keys in the same order the host does: the card_1k
-// regression pin (attempts <= 66, 32/32 recovered — baseline_fase0_mifare/
-// baseline.json) relies on FFFF/A0A1/D3F7 sitting at indices 0/1/2. 32 keys x 6
-// bytes = 192 B in flash — restriction #3 (compact embedded dictionary, never a
-// full .dic dump). Grow the reachable key set through the persistent key-store
-// (`mifare keys`), not by expanding this table without measuring flash.
-static const uint8_t MIFARE_CHECK_DICT[][6] = {
-    {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, // FFFFFFFFFFFF
-    {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}, // A0A1A2A3A4A5 (MAD)
-    {0xD3, 0xF7, 0xD3, 0xF7, 0xD3, 0xF7}, // D3F7D3F7D3F7 (NFC Forum)
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // 000000000000
-    {0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5}, // B0B1B2B3B4B5
-    {0x4D, 0x3A, 0x99, 0xC3, 0x51, 0xDD}, // 4D3A99C351DD
-    {0x1A, 0x98, 0x2C, 0x7E, 0x45, 0x9A}, // 1A982C7E459A
-    {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}, // AABBCCDDEEFF
-    {0x71, 0x4C, 0x5C, 0x88, 0x6E, 0x97}, // 714C5C886E97
-    {0x58, 0x7E, 0xE5, 0xF9, 0x35, 0x0F}, // 587EE5F9350F
-    {0xA0, 0x47, 0x8C, 0xC3, 0x90, 0x91}, // A0478CC39091
-    {0x53, 0x3C, 0xB6, 0xC7, 0x23, 0xF6}, // 533CB6C723F6
-    {0x8F, 0xD0, 0xA4, 0xF2, 0x56, 0xE9}, // 8FD0A4F256E9
-    {0xA6, 0x45, 0x98, 0xA7, 0x74, 0x78}, // A64598A77478
-    {0x26, 0x94, 0x0B, 0x21, 0xFF, 0x5D}, // 26940B21FF5D
-    {0xFC, 0x00, 0x01, 0x87, 0x78, 0xF7}, // FC00018778F7
-    {0x00, 0x00, 0x0F, 0xFE, 0x24, 0x88}, // 00000FFE2488
-    {0x5C, 0x59, 0x8C, 0x9C, 0x58, 0xB5}, // 5C598C9C58B5
-    {0xE4, 0xD2, 0x77, 0x0A, 0x89, 0xBE}, // E4D2770A89BE
-    {0x43, 0x4F, 0x4D, 0x4D, 0x4F, 0x41}, // 434F4D4D4F41
-    {0x43, 0x4F, 0x4D, 0x4D, 0x4F, 0x42}, // 434F4D4D4F42
-    {0x47, 0x52, 0x4F, 0x55, 0x50, 0x41}, // 47524F555041
-    {0x47, 0x52, 0x4F, 0x55, 0x50, 0x42}, // 47524F555042
-    {0x50, 0x52, 0x49, 0x56, 0x41, 0x41}, // 505249564141
-    {0x50, 0x52, 0x49, 0x56, 0x41, 0x42}, // 505249564142
-    {0x02, 0x97, 0x92, 0x7C, 0x0F, 0x77}, // 0297927C0F77
-    {0xEE, 0x00, 0x42, 0xF8, 0x88, 0x40}, // EE0042F88840
-    {0x72, 0x2B, 0xFC, 0xC5, 0x37, 0x5F}, // 722BFCC5375F
-    {0xF1, 0xD8, 0x3F, 0x96, 0x43, 0x14}, // F1D83F964314
-    {0x54, 0x72, 0x61, 0x76, 0x65, 0x6C}, // 54726176656C
-    {0x77, 0x69, 0x74, 0x68, 0x75, 0x73}, // 776974687573
-    {0x4A, 0xF9, 0xD7, 0xAD, 0xEB, 0xE4}, // 4AF9D7ADEBE4
-};
-static const uint8_t MIFARE_CHECK_DICT_COUNT =
-    sizeof(MIFARE_CHECK_DICT) / sizeof(MIFARE_CHECK_DICT[0]);
 
 // `mifare check` sweep bounds. Sectors default to a 1K card; the max matches
 // the host's `sector * 4` first-block mapping (1K = 16, 2K = 32 sectors — 4K's
 // 16-block sectors 32-39 are out of scope, same as the host CLI). The reuse
 // store and the --keys override are capped so both stay in bounded RAM.
 //
-// The confirmed-key pool (MIFARE_CHECK_KNOWN_MAX) holds THREE kinds of key:
-// the persisted key-store (up to MIFARE_KEYSTORE_MAX = 32), the keys confirmed
-// during the current sweep (up to 2 per sector, so 32 for a 1K card), and
-// their slack. 96 leaves room for all of them at once; with an empty key-store
-// the pool holds exactly the same keys as the baseline, so the
-// `attempts <= 66` pin is unaffected.
+// The confirmed-key pool (MIFARE_CHECK_KNOWN_MAX) holds TWO kinds of key:
+// the persisted key-store (up to MIFARE_KEYSTORE_MAX = 64), which the sweep
+// swaps in as its key list, and the keys confirmed during the current sweep
+// (up to 2 per sector, so 32 for a 1K card). 96 leaves room for both at once:
+// a full 64-key store plus 32 live-confirmed keys lands on exactly 96, no
+// slack to spare, so MIFARE_KEYSTORE_MAX must not rise past 64 without also
+// raising this cap.
 static const uint8_t MIFARE_CHECK_DEFAULT_SECTORS = 16;
 static const uint8_t MIFARE_CHECK_MAX_SECTORS = 32;
 static const uint8_t MIFARE_CHECK_MAX_KEYS = 64;  // --keys override cap
@@ -495,10 +451,11 @@ void setup() {
   Serial.println("Waiting for a Mifare Classic card...");
 
   // Persistent key-store. A failure here is NOT fatal: the firmware
-  // keeps working with the embedded dictionary alone, it just cannot persist
-  // custom keys across resets - say so instead of failing silently.
+  // keeps working, it just cannot persist keys across resets - say so instead
+  // of failing silently.
   mifareKeyStoreInit(mifareKeys);
   if (config.begin()) {
+    mifareFlashReady = true;
     if (mifareKeyStoreLoad(config, mifareKeys)) {
       Serial.print("Mifare key-store: ");
       Serial.print(mifareKeys.count);
@@ -821,6 +778,54 @@ static bool parseHexBytes(const char *hex, uint8_t *out,
   return true;
 }
 
+// Per-line wait for `mifare keys import`: generous for a human pasting/typing,
+// bounded so a stray `import` with no follow-up does not hang the board.
+static const uint32_t MIFARE_IMPORT_LINE_TIMEOUT_MS = 30000;
+
+// Read one line from the host stream for `mifare keys import` batch mode.
+// Blocks (with a per-line timeout) until end-of-line, strips a trailing '\r'
+// from a CR-LF / LF-CR pair, and null-terminates `buf`. Returns the line
+// length, or -1 on timeout. An over-long line is truncated to `max-1` (the
+// extra chars are drained to the newline): import keys are 12 chars, so a long
+// line is malformed input the caller rejects anyway.
+//
+// It reads Serial directly (the same stream control owns): poll() hands this
+// handler the first line and leaves the following lines unread in the RX FIFO,
+// so draining them here is safe. Unlike poll(), a blank line is NOT swallowed
+// here — it is the import terminator.
+// ponytail: blocks the main loop (standalone trigger, sessions) for up to the
+// timeout per line; fine for a host/user-driven batch op, not for the field.
+static int readImportLine(char *buf, size_t max, uint32_t timeoutMs) {
+  size_t len = 0;
+  uint32_t deadline = millis() + timeoutMs;
+  for (;;) {
+    if (Serial.available() <= 0) {
+      if ((int32_t)(millis() - deadline) >= 0)
+        return -1;
+      continue;
+    }
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      // Swallow the paired char of a CR-LF / LF-CR, if it arrives promptly
+      // (the two bytes are sent together), so it does not read as a blank line.
+      char pair = (c == '\r') ? '\n' : '\r';
+      uint32_t until = millis() + 3;
+      while ((int32_t)(millis() - until) < 0) {
+        if (Serial.available() > 0) {
+          if (Serial.peek() == pair)
+            Serial.read();
+          break;
+        }
+      }
+      buf[len] = '\0';
+      return (int)len;
+    }
+    if (len < max - 1)
+      buf[len++] = c;
+    // else: drop the overflow char, keep scanning for the newline
+  }
+}
+
 // "A"/"a" -> MIFARE_KEY_A, "B"/"b" -> MIFARE_KEY_B.
 static bool parseKeyType(const char *tok, uint8_t *keyType) {
   if (tok == nullptr || tok[0] == '\0' || tok[1] != '\0') {
@@ -1051,33 +1056,34 @@ void handleMifareSector(char *args) {
   replyOk();
 }
 
-// `mifare keys` -> :mifare_key0/1/2 <name> <hex> (one per built-in default
+// `mifare keys` -> :mifare_key0 <name> <hex>, :mifare_key1 ... (one per stored
 // key) +OK. Indexed like `magcard list`'s ':cardN' lines - the host's
 // DeviceLink.command() collects ':key value' replies into a dict keyed by
-// name, so three lines sharing one ":mifare_key" key would collapse to the
-// last one instead of listing all three.
-//
-// The persisted key-store (mifareKeys) is listed right after the
-// built-ins, continuing the SAME index sequence (:mifare_key3, :mifare_key4,
-// ...). The host reads the list with a "while mifare_key{i} in data" loop, so
-// the stored keys show up there with no host change at all.
+// name, so lines sharing one ":mifare_key" key would collapse to the last one
+// instead of listing all of them. The host reads the list with a "while
+// mifare_key{i} in data" loop. Empty store -> no :mifare_key lines.
 void emitKnownKeys() {
-  replyKv("mifare_key0",
-          String("default_ff ") +
-              TagReader::hexCompact(MIFARE_DEFAULT_KEY_FFFFFF, 6));
-  replyKv("mifare_key1",
-          String("default_00 ") +
-              TagReader::hexCompact(MIFARE_DEFAULT_KEY_000000, 6));
-  replyKv("mifare_key2",
-          String("default_a0a1a2 ") +
-              TagReader::hexCompact(MIFARE_DEFAULT_KEY_A0A1A2A3A4A5, 6));
-
-  // Stored (custom) keys, in the order they were added.
+  // The stored keys, in the order they were added, indexed from 0.
   for (uint8_t i = 0; i < mifareKeys.count; i++) {
     char key[16];
-    snprintf(key, sizeof(key), "mifare_key%u", (unsigned)(3 + i));
+    snprintf(key, sizeof(key), "mifare_key%u", (unsigned)i);
     replyKv(key,
             String("custom ") + TagReader::hexCompact(mifareKeys.keys[i], 6));
+  }
+  // Store usage, so the user knows how much dictionary capacity is left. A
+  // distinct key (not "mifare_key<i>"), so the host's "while mifare_key{i} in
+  // data" listing loop skips it — additive, no host change needed.
+  char usage[48];
+  snprintf(usage, sizeof(usage), "stored=%u capacity=%u free=%u",
+           (unsigned)mifareKeys.count, (unsigned)MIFARE_KEYSTORE_MAX,
+           (unsigned)(MIFARE_KEYSTORE_MAX - mifareKeys.count));
+  replyKv("mifare_keys", usage);
+  // Empty store: point the operator at how to record their dictionary. A plain
+  // log line (no :/+/- marker), so the host's listing parser ignores it.
+  if (mifareKeys.count == 0) {
+    Serial.println(
+        "no keys recorded; add with 'mifare keys add <hex12>' or batch-load "
+        "with 'mifare keys import'");
   }
   replyOk();
 }
@@ -1118,14 +1124,9 @@ static void addKnownKey(uint8_t set[][6], uint8_t *count, const uint8_t *key) {
   (*count)++;
 }
 
-// Fusion policy: seed the sweep's confirmed-key pool with
-// the persisted key-store, so a user-curated key is tried BEFORE the embedded
-// dictionary - a key the user added because it opened a card in the field is a
-// far better bet than a generic default. The keys the sweep confirms during
-// the run are appended after them, so the known-first reuse still works.
-//
-// With an empty key-store this seeds nothing and the sweep is bit-identical
-// to the baseline (`attempts` <= 66 on card_1k stays true).
+// Seed the sweep's confirmed-key pool with the persisted key-store, so the
+// user's keys are tried first. The keys the sweep confirms during the run are
+// appended after them, so the known-first reuse still works.
 static uint8_t seedKnownFromStore(uint8_t known[][6], uint8_t maxCount) {
   uint8_t n = 0;
   for (uint8_t i = 0; i < mifareKeys.count && n < maxCount; i++) {
@@ -1135,16 +1136,14 @@ static uint8_t seedKnownFromStore(uint8_t known[][6], uint8_t maxCount) {
   return n;
 }
 
-// Persist the keys a sweep confirmed that are NOT
-// part of the dictionary it swept - i.e. genuinely custom keys - so the next
+// Persist the keys a sweep confirmed that were NOT
+// part of the list it swept (e.g. a `--keys` override) - so the next
 // card/session finds them without another sweep. Opt-in through
 // `mifare keys autostore on` (the flag is persisted with the store, so it
 // survives a reset).
 //
 // Wear: the whole record is rewritten, so this performs AT MOST one flash
-// write per sweep, and only when there is something new to save. Keys that
-// came from a dictionary are skipped - the embedded one always covers them,
-// and storing them would fill the store with noise.
+// write per sweep, and only when there is something new to save.
 static void autostoreRecoveredKeys(const uint8_t dict[][6], uint8_t dictCount,
                                    const uint8_t known[][6],
                                    uint8_t knownCount) {
@@ -1153,9 +1152,8 @@ static void autostoreRecoveredKeys(const uint8_t dict[][6], uint8_t dictCount,
   }
   bool changed = false;
   for (uint8_t i = 0; i < knownCount; i++) {
-    if (keyInSet(MIFARE_CHECK_DICT, MIFARE_CHECK_DICT_COUNT, known[i]) ||
-        keyInSet(dict, dictCount, known[i])) {
-      continue; // already covered by a dictionary
+    if (keyInSet(dict, dictCount, known[i])) {
+      continue; // already covered by the swept list
     }
     if (mifareKeyStoreIndexOf(mifareKeys, known[i]) >= 0) {
       continue; // already stored
@@ -1229,7 +1227,7 @@ static bool sweepAuth(uint8_t block, uint8_t keyType, const uint8_t *key,
 }
 
 // Try to open one (sector, key type) slot: confirmed keys first (reuse), then
-// the dictionary skipping any key already tried as a confirmed one (the host's
+// the key list skipping any key already tried as a confirmed one (the host's
 // dedup(known + dict), first-occurrence-wins order), with an early cut on the
 // first hit. On success copies the winning key into outKey.
 static SweepSlotResult sweepSlot(uint8_t block, uint8_t keyType,
@@ -1327,7 +1325,7 @@ static void sweepCacheGet(uint8_t sector, bool *haveA, const uint8_t **keyA,
 }
 
 // Drop the cached sweep. Called when the card leaves the field (the next
-// card is a different one) and when the key-store changes (the dictionary the
+// card is a different one) and when the key-store changes (the key list the
 // sweep used is no longer the one the store would use now).
 static void sweepCacheInvalidate() {
   mifareSweepValid = false;
@@ -1489,10 +1487,24 @@ static void emitMifareSessionSignal(uint32_t tsMs, const String &uidHex,
   emitMifareEvent(tsMs, uidHex, MIFARE_PROBE_BLOCK, nullptr, 0, "auth_fail");
 }
 
+// With an empty key-store the firmware has nothing to sweep with. Standalone
+// mode says so plainly - on serial, and on the LED with the same "nothing"
+// fast strobe a dry run uses (legend in the trigger section) - instead of
+// dumping a card it cannot open. Returns true when it handled the empty store;
+// the caller must then NOT sweep or dump.
+static bool mifareNoKeysStandalone() {
+  if (mifareKeys.count > 0) {
+    return false;
+  }
+  Serial.println(":mifare_trigger error no-keys");
+  mifareLed.blinkTimes(6, 80, 80);
+  return true;
+}
+
 // Complete on-detection auto-probe. Where the original probe tried
 // only 3 keys as Key A against a single block, this runs the full sweep:
-// Key A AND Key B across every default-card sector's header, over the embedded
-// default-key dictionary, reusing runCardSweep so there is
+// Key A AND Key B across every default-card sector's header, over the user's
+// key-store, reusing runCardSweep so there is
 // one sweep implementation, not two. Each sector's recovered keys
 // stream as :mifare_check_sN lines; then a single legacy ":mifare" block event
 // is emitted LAST as the session-open signal the host blocks on (session.py's
@@ -1503,8 +1515,17 @@ static void emitMifareSessionSignal(uint32_t tsMs, const String &uidHex,
 // did (no regression); a fully unknown card yields auth_fail. Read-only — never
 // writes automatically.
 void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
-  // Confirmed-key reuse store, seeded with the persisted key-store so the
-  // custom keys the user added are tried first.
+  // Empty store: the sweep has nothing to try. Say so once, plainly, instead
+  // of streaming 16 blank sectors as if the card were simply unknown. The
+  // sweep still runs (recovering nothing) and the session signal still fires
+  // below, so the host's REPL stays usable and `mifare keys import/add` can
+  // record a dictionary.
+  if (mifareKeys.count == 0) {
+    Serial.println(":mifare_check_note no-keys");
+  }
+
+  // Confirmed-key reuse store, seeded with the key-store. The key-store is also
+  // the list the sweep runs over.
   uint8_t known[MIFARE_CHECK_KNOWN_MAX][6];
   uint8_t knownCount = seedKnownFromStore(known, MIFARE_CHECK_KNOWN_MAX);
   uint32_t attempts = 0, naive = 0;
@@ -1514,10 +1535,9 @@ void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
   ctx.probeSector = MIFARE_PROBE_BLOCK / MIFARE_BLOCKS_PER_SECTOR;
   ctx.haveKeyA = false;
 
-  if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, MIFARE_CHECK_DICT,
-                   MIFARE_CHECK_DICT_COUNT, known, &knownCount,
-                   autoProbeSectorSink, &ctx, &attempts, &naive,
-                   &recovered) == SWEEP_CARD_REMOVED) {
+  if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, mifareKeys.keys,
+                   mifareKeys.count, known, &knownCount, autoProbeSectorSink,
+                   &ctx, &attempts, &naive, &recovered) == SWEEP_CARD_REMOVED) {
     // Card lifted mid-probe: emit the signal so the host stops waiting, then
     // let handleTagDetected() open the session — its idle/removal poll notices
     // the absent card and re-arms discovery.
@@ -1555,14 +1575,16 @@ void probeMifareBlock(uint32_t tsMs, const String &uidHex) {
     if (oneShot) {
       Serial.println(":mifare_trigger run");
     }
-    runStandaloneChain();
+    // With no keys recorded there is nothing to dump: signal it, do not sweep.
+    if (!mifareNoKeysStandalone()) {
+      runStandaloneChain();
+    }
   }
 
   // Persist any custom key the sweep just confirmed (opt-in; at most one
   // flash write per sweep). After the signal on purpose: the write must not
   // delay - nor disturb - the session the host is about to use.
-  autostoreRecoveredKeys(MIFARE_CHECK_DICT, MIFARE_CHECK_DICT_COUNT, known,
-                         knownCount);
+  autostoreRecoveredKeys(mifareKeys.keys, mifareKeys.count, known, knownCount);
 }
 
 // --- trailer-read Key B, sector dump, standalone ---------
@@ -2277,7 +2299,10 @@ void handleMifareResults(char *args) {
 //
 //   1 long pulse  -> the card came off fully (every swept sector recovered)
 //   2 slow pulses -> partial: some sectors cracked, some stayed holes
-//   fast strobe   -> nothing recovered (or the card left mid-dump)
+//   fast strobe   -> nothing recovered (or the card left mid-dump), AND the
+//                    empty-store case: no keys recorded to sweep with, so
+//                    nothing is swept (serial says ":mifare_trigger error
+//                    no-keys"; record a dictionary with `mifare keys import`).
 //
 // Everything here is non-blocking: the button is polled on every loop()
 // iteration, and the LED is driven by the same scheduler the host's
@@ -2324,10 +2349,9 @@ static bool runFieldSweepNow() {
   ctx.probeSector = MIFARE_PROBE_BLOCK / MIFARE_BLOCKS_PER_SECTOR;
   ctx.haveKeyA = false;
 
-  if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, MIFARE_CHECK_DICT,
-                   MIFARE_CHECK_DICT_COUNT, known, &knownCount,
-                   autoProbeSectorSink, &ctx, &attempts, &naive,
-                   &recovered) == SWEEP_CARD_REMOVED) {
+  if (runCardSweep(MIFARE_CHECK_DEFAULT_SECTORS, mifareKeys.keys,
+                   mifareKeys.count, known, &knownCount, autoProbeSectorSink,
+                   &ctx, &attempts, &naive, &recovered) == SWEEP_CARD_REMOVED) {
     return false;
   }
 
@@ -2347,6 +2371,12 @@ static void onTriggerShort() {
     // the same session.
     Serial.println(":mifare_trigger ignored busy");
     mifareLed.blinkTimes(3, 60, 60);
+    return;
+  }
+
+  // Nothing recorded to sweep with: refuse both the in-field sweep and arming
+  // the one-shot, with a clear LED/serial cue, rather than a silent no-op.
+  if (mifareNoKeysStandalone()) {
     return;
   }
 
@@ -2471,9 +2501,9 @@ static void emitCachedSectors(uint8_t sectors) {
 //      +OK   (or -ERR if the card leaves the field mid-sweep)
 //
 // --sectors: sectors to sweep (default 16 = 1K; max 32).
-// --keys:    comma-separated 12-hex keys that REPLACE the embedded dictionary
+// --keys:    comma-separated 12-hex keys that REPLACE the key-store
 //            for this run (mirrors the host `--keys`), e.g.
-//            `mifare check --keys FFFFFFFFFFFF,A0A1A2A3A4A5`.
+//            `mifare check --keys <hex12>,<hex12>`.
 // --dump:    chain the dump right after the sweep, in the SAME command: the
 //            sectors the sweep cracked are read and emitted before the reply
 //            (the standalone workflow in one round-trip).
@@ -2490,8 +2520,10 @@ static void emitCachedSectors(uint8_t sectors) {
 //            not do the same work twice).
 void handleMifareCheck(char *args) {
   uint8_t sectors = MIFARE_CHECK_DEFAULT_SECTORS;
-  const uint8_t (*dict)[6] = MIFARE_CHECK_DICT;
-  uint8_t dictCount = MIFARE_CHECK_DICT_COUNT;
+  // The key list the sweep runs over: the user's key-store, unless --keys
+  // replaces it for this run.
+  const uint8_t (*dict)[6] = mifareKeys.keys;
+  uint8_t dictCount = mifareKeys.count;
   bool wantDump = false;
   bool wantFresh = false;
   bool haveKeyOverride = false;
@@ -2552,9 +2584,18 @@ void handleMifareCheck(char *args) {
     }
   }
 
+  // An empty key-store means the sweep has nothing to try: answer with an
+  // explicit error pointing at how to record keys, instead of a silent
+  // "0 keys / every sector blank". `--keys` provides its own list (dictCount
+  // is already > 0 there, and 0 was rejected above), so it is exempt.
+  if (dictCount == 0) {
+    replyErr("no keys recorded; use 'mifare keys import' or "
+             "'mifare keys add <hex12>'");
+    return;
+  }
+
   // Confirmed-key reuse store, ordered by first confirmation (known-first),
-  // seeded with the persisted key-store so the custom
-  // keys are tried before the dictionary.
+  // seeded with the persisted key-store so those keys are tried first.
   uint8_t known[MIFARE_CHECK_KNOWN_MAX][6];
   uint8_t knownCount = seedKnownFromStore(known, MIFARE_CHECK_KNOWN_MAX);
 
@@ -2564,12 +2605,12 @@ void handleMifareCheck(char *args) {
   const uint16_t total = (uint16_t)sectors * 2;
 
   // Answer from the cache when the last sweep already covered this card with
-  // the very same dictionary (the on-detection auto-probe does a full sweep
-  // with the embedded dictionary + the key-store, which is exactly what this
-  // command would do). Sweeping the same card again would cost exactly the
-  // same authentications for exactly the same result — the device must not do
-  // the same work twice. `--fresh` forces the re-sweep;
-  // an explicit `--keys` always sweeps (a different dictionary).
+  // the very same key list (the on-detection auto-probe does a full sweep over
+  // the key-store, which is exactly what this command would do). Sweeping the
+  // same card again would cost exactly the same authentications for exactly
+  // the same result — the device must not do the same work twice. `--fresh`
+  // forces the re-sweep; an explicit `--keys` always sweeps (a different key
+  // list).
   if (!wantFresh && !haveKeyOverride && mifareSweepValid &&
       mifareSweepSectors >= sectors) {
     emitCachedSectors(sectors);
@@ -2704,18 +2745,19 @@ void handleMifareCheck(char *args) {
 
 // --- `mifare keys ...` persistent key-store ------------------------
 //
-// `mifare keys`                     -> list the built-in + stored keys
-// `mifare keys list`                -> same
+// `mifare keys`                     -> list the stored keys
+// `mifare keys list`                -> same (ends with :mifare_keys stored/cap)
 // `mifare keys add <key_hex12>`     -> persist a custom key (survives a reset)
+// `mifare keys import`              -> batch-load a dictionary: one hex12 key
+//                                       per line until a blank line or ".",
+//                                       one flash write, reports the counts
 // `mifare keys remove <key_hex12|index>` -> drop a stored key
 // `mifare keys clear`               -> drop every stored key
 // `mifare keys autostore on|off`    -> auto-persist the custom keys a sweep
 //                                       confirms
 //
 // Wire format (docs/baseline_fase0_mifare/serial_log_format.md): the listing
-// keeps ONE index sequence - :mifare_key0..2 are the compiled-in defaults,
-// :mifare_key3.. are the stored ones - so the host's "while mifare_key{i} in
-// data" loop lists every key with no change on the host side.
+// is one contiguous index sequence from :mifare_key0 over the stored keys.
 //
 // Needs no card: the key-store is a device-side setting, like `mifare keys`
 // itself.
@@ -2742,15 +2784,20 @@ void handleMifareKeys(char *args) {
     return;
   }
 
+  // Every sub-command below records or changes the store, which needs the
+  // flash. If the TDBStore never mounted, say the store is unavailable rather
+  // than letting each write fail later with a terse "flash write failed".
+  if (!mifareFlashReady) {
+    replyErr("key-store unavailable (flash init failed); keys cannot be "
+             "recorded on this boot");
+    return;
+  }
+
   if (strcmp(sub, "add") == 0) {
     char *keyHex = nextArg(&args);
     uint8_t key[6];
     if (keyHex == nullptr || !parseHexBytes(keyHex, key, 6)) {
       replyErr("usage: mifare keys add <key_hex12>");
-      return;
-    }
-    if (keyInSet(MIFARE_CHECK_DICT, MIFARE_CHECK_DICT_COUNT, key)) {
-      replyErr("key is already in the built-in dictionary");
       return;
     }
     if (mifareKeyStoreIndexOf(mifareKeys, key) >= 0) {
@@ -2773,6 +2820,59 @@ void handleMifareKeys(char *args) {
     return;
   }
 
+  if (strcmp(sub, "import") == 0) {
+    // Batch load the user's dictionary: read one 12-hex-digit key per line
+    // until a terminator (a blank line or a line that is just "."). Dedup and
+    // cap are reused from mifareKeyStoreAdd; the whole batch is accumulated in
+    // a working copy and persisted with a SINGLE flash write at the end (wear).
+    // The prompt below is a plain log line (no :/+/- marker), so the host CLI
+    // ignores it and still sees exactly one +OK terminating the command.
+    Serial.println(
+        "paste one key per line (12 hex digits); end with '.' or a blank line");
+    MifareKeyStore working = mifareKeys;
+    unsigned added = 0, duplicate = 0, rejected = 0, full = 0;
+    char line[24];
+    for (;;) {
+      int n = readImportLine(line, sizeof(line), MIFARE_IMPORT_LINE_TIMEOUT_MS);
+      if (n < 0) {
+        // Timed out mid-stream: abort atomically, persist nothing.
+        replyErr("import timed out; nothing stored");
+        return;
+      }
+      if (n == 0 || (n == 1 && line[0] == '.'))
+        break; // terminator
+      uint8_t key[6];
+      if (!parseHexBytes(line, key, 6)) {
+        rejected++; // not exactly 12 hex digits
+        continue;
+      }
+      if (mifareKeyStoreIndexOf(working, key) >= 0) {
+        duplicate++;
+        continue;
+      }
+      if (!mifareKeyStoreAdd(working, key)) {
+        full++; // store is full; keep draining to the terminator
+        continue;
+      }
+      added++;
+    }
+    if (added > 0) {
+      MifareKeyStore backup = mifareKeys;
+      mifareKeys = working;
+      if (!mifareKeyStoreSave(config, mifareKeys)) {
+        mifareKeys = backup; // keep RAM and flash in sync
+        replyErr("could not persist the key store (flash write failed)");
+        return;
+      }
+      // The dictionary just changed: the cached sweep used the old one.
+      sweepCacheInvalidate();
+    }
+    replyOk(String("import added=") + added + " duplicate=" + duplicate +
+            " rejected=" + rejected + " full=" + full + " count=" +
+            (unsigned)mifareKeys.count + "/" + (unsigned)MIFARE_KEYSTORE_MAX);
+    return;
+  }
+
   if (strcmp(sub, "remove") == 0) {
     char *target = nextArg(&args);
     if (target == nullptr) {
@@ -2792,13 +2892,7 @@ void handleMifareKeys(char *args) {
         return;
       }
     } else if (parseDecimalIndex(target, &index)) {
-      // Index into the listing printed by `mifare keys`: 0..2 are the
-      // compiled-in defaults (not removable), 3+ are the stored keys.
-      if (index < 3) {
-        replyErr("built-in default keys cannot be removed");
-        return;
-      }
-      index -= 3;
+      // Index into the listing printed by `mifare keys` (0-based).
       if (index >= mifareKeys.count) {
         replyErr("index out of range");
         return;
@@ -2875,8 +2969,8 @@ void handleMifareKeys(char *args) {
     return;
   }
 
-  replyErr("usage: mifare keys [list|add <key_hex12>|remove <key_hex12|index>"
-           "|clear|autostore [on|off]]");
+  replyErr("usage: mifare keys [list|add <key_hex12>|import|remove "
+           "<key_hex12|index>|clear|autostore [on|off]]");
 }
 
 // `mifare timing [reset]` -> :mifare_timing attempts=… reselects=… auth_ms=…

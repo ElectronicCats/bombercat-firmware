@@ -58,15 +58,35 @@ No relay or emulation logic.
 ### MifareClassic
 
 Mifare Classic reader firmware for the onboard PN7150. It polls the RF field and, on
-detection, reports the card's UID (same `:tag` wire format as DetectTags) and auto-probes a
-block with the built-in default keys, emitting the outcome as a structured `:mifare` serial
-event. The card then stays selected in an interactive session so the host CLI can drive it
-over the control REPL — `mifare auth`, `read`, `write`, `sector` and `keys` — to authenticate
-a sector (key A/B) and read or write its blocks; the host builds `check`, `dump` and `restore`
-on top of these primitives. A failed authentication halts the card, so the firmware re-selects
-it automatically before the next attempt, letting a dictionary/key sweep run without physical
+detection, reports the card's UID (same `:tag` wire format as DetectTags) and auto-probes the
+card against your key-store, emitting the outcome as a structured `:mifare` serial event. The
+card then stays selected in an interactive session so the host CLI can drive it over the
+control REPL — `mifare auth`, `read`, `write`, `sector` and `keys` — to authenticate a sector
+(key A/B) and read or write its blocks; the host builds `check`, `dump` and `restore` on top
+of these primitives. A failed authentication halts the card, so the firmware re-selects it
+automatically before the next attempt, letting a dictionary/key sweep run without physical
 re-taps. The session closes after a short idle timeout or when the card is removed, and the
 standard `ping`/`info`/`identify` control REPL is answered throughout.
+
+**The firmware ships no keys.** The sweep (`mifare check` and the on-detection auto-probe) runs
+over a persistent key-store you record yourself — your own Mifare dictionary, kept in QSPI so it
+survives a reset. Record it once before using the reader:
+
+```
+mifare keys import <keyfile>   # batch-load a whole dictionary (one hex12 key per line)
+mifare keys add <hex12>        # or add a single key
+mifare keys                    # list what is stored (shows stored/capacity/free)
+```
+
+With an empty store the sweep has nothing to try: `mifare check` answers
+`-ERR no keys recorded …` and the auto-probe notes `:mifare_check_note no-keys` instead of
+reporting a blank card. **A firmware update rejects the old store** (the layout version is
+bumped when the record changes), so you re-record your dictionary after flashing — the keys are
+yours and the firmware ships none to migrate.
+
+Shipping no keys is deliberate: the distributed binary contains no Mifare keys or dictionary
+(N1), every key the device tries is one you recorded (N2), and the tool still audits and
+evidences the weakness of Classic schemes against DESFire without redistributing keys (N3).
 
 Reading or writing another party's cards is **for authorized security testing only**.
 

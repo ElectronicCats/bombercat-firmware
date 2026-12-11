@@ -1,11 +1,10 @@
 /**
  * BomberCatCore - persistent Mifare Classic key-store.
  *
- * Part of the "Plan de Implementacion Firmware MIFARE": a small, bounded
- * store of user-curated Mifare Classic keys kept in QSPI, so keys that are
- * NOT in the embedded default dictionary survive a reset and feed the
- * on-device dictionary sweep (`mifare check` and the on-detection auto-probe)
- * without recompiling the firmware.
+ * A small, bounded store of the user's own Mifare Classic keys kept in QSPI,
+ * so they survive a reset and feed the on-device sweep (`mifare check` and the
+ * on-detection auto-probe) without recompiling the firmware. The firmware
+ * ships no key: this store is the only key source the sweep has.
  *
  * Storage: one TDBStore record ("mifarekeys") on the SAME ConfigStore
  * instance the sketch already owns. Mounting a second FlashIAPBlockDevice
@@ -27,14 +26,28 @@
 #include <Arduino.h>
 #include <ConfigStore.h>
 
-// Maximum number of persisted keys. 32 entries = 192 B of key data, which
-// comfortably fits the sweep's confirmed-key reuse pool (the store and the
-// per-sweep reuse share one pool, see MIFARE_CHECK_KNOWN_MAX in
-// MifareClassic.ino) and costs a single, tiny flash record.
-static const uint8_t MIFARE_KEYSTORE_MAX = 32;
+// Maximum number of persisted keys: the user's own Mifare dictionary. 64
+// entries = 384 B of key data (POD = 3 + 64*6 = 387 B), still a single tiny
+// flash record.
+//
+// Why 64 and not more: 64 is the largest capacity that still fits the sweep's
+// confirmed-key reuse pool (MIFARE_CHECK_KNOWN_MAX = 96 in MifareClassic.ino),
+// so every stored key is always seeded into the sweep (seedKnownFromStore) and
+// 32 slots stay free for keys the sweep confirms live. Growing past that is NOT
+// a flash problem (the W25Q region has ~1.9 MB free) but a sweep-pool and
+// sweep-TIME one — every wrong key HALTs the card — so it waits on raising that
+// pool cap and a sweep-time measurement on the board. ponytail: capacity floor;
+// raise together with MIFARE_CHECK_KNOWN_MAX once sweep time is measured
+// on-device
+static const uint8_t MIFARE_KEYSTORE_MAX = 64;
 
-// Layout version of the persisted record.
-static const uint8_t MIFARE_KEYSTORE_VERSION = 1;
+// Layout version of the persisted record. Bumped 1 -> 2 when the capacity grew
+// from 32 to 64 keys: the record size changed, so both ConfigStore::loadBlob
+// (which rejects a record written at a different size) and the version check in
+// mifareKeyStoreLoad() make an old v1 store fall back to empty instead of being
+// misread. On a firmware update the user re-records their dictionary — the keys
+// are theirs and the firmware ships none to migrate.
+static const uint8_t MIFARE_KEYSTORE_VERSION = 2;
 
 // Persisted flags.
 static const uint8_t MIFARE_KEYSTORE_FLAG_AUTOSTORE = 0x01; // auto-persist
