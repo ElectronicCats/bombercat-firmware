@@ -1,12 +1,23 @@
 #include "NfcController.h"
 
+#include "BoardWatchdog.h"
 #include "Log.h"
+#include "NciActivation.h"
 
 // How long the chip may wait for the host's answer to a discovery
 // notification before the host answers it anyway. The vendor library waits
 // for the NEXT discovery notification (one per endpoint); a card with a
 // single endpoint never sends one, so the wait has to end on its own.
 static const uint32_t DISCOVER_SELECT_GRACE_MS = 150;
+
+// NciActivation's limits are only right while they match the library's arrays.
+static_assert(
+    sizeof(RfIntf_info_APP_t::NfcId) == NciActivation::MAX_NFCID1 &&
+        sizeof(RfIntf_info_APP_t::Rats) == NciActivation::MAX_ATS &&
+        sizeof(RfIntf_info_BPP_t::SensRes) == NciActivation::MAX_SENSB &&
+        sizeof(RfIntf_info_BPP_t::AttribRes) == NciActivation::MAX_ATTRIB &&
+        sizeof(RfIntf_info_FPP_t::SensRes) == NciActivation::MAX_SENSF,
+    "RemoteDevice.h changed: update NciActivation.h");
 
 NfcController::NfcController(uint8_t irqPin, uint8_t venPin, uint8_t i2cAddress,
                              ChipModel chipModel)
@@ -46,6 +57,8 @@ bool NfcController::receiveNoGarbage(uint8_t *pData, uint8_t *pDataSize,
         _nfc.readData(buf); // public primitive; reads only when IRQ HIGH
     if (!n)
       continue; // no frame yet — keep polling within toutMs
+    if (!NciActivation::frameComplete(buf, n))
+      return false; // the I2C read was cut short: the rest of buf is garbage
     if (buf[0] == 0x00 && buf[1] == 0x00) { // DATA packet = the answer
       *pDataSize = buf[2];
       memcpy(pData, &buf[3], *pDataSize);
@@ -57,6 +70,7 @@ bool NfcController::receiveNoGarbage(uint8_t *pData, uint8_t *pDataSize,
 }
 
 bool NfcController::reset() {
+  BoardWatchdog::alive();
   // The PN7150 library uses 0 == success for these calls; the relay sketches
   // test them as `if (call()) { error }`, which we replicate exactly here so
   // the polarity matches the known-good firmware regardless of return type.
@@ -178,6 +192,7 @@ bool NfcController::waitForTag(uint16_t timeoutMs) {
   uint8_t discoverProtocol = 0;
   uint32_t discoverAt = 0;
   waitTagCalls++;
+  BoardWatchdog::alive();
   while ((int32_t)(millis() - deadline) < 0) {
     if (!_nfc.hasMessage()) {
       delay(1);
@@ -196,6 +211,10 @@ bool NfcController::waitForTag(uint16_t timeoutMs) {
       delay(1);
       continue;
     }
+    if (!NciActivation::frameComplete(buf, n)) {
+      waitTagErrors++;
+      continue; // the I2C read was cut short: the rest of buf is garbage
+    }
     if (buf[0] == 0x41) {
       // A CORE error response: the chip refused a command (out of sequence).
       // It says nothing about the card being there.
@@ -209,6 +228,10 @@ bool NfcController::waitForTag(uint16_t timeoutMs) {
     if (buf[1] == 0x05) {
       // RF_INTF_ACTIVATED_NTF: the tag is selected. Same fields the
       // library's WaitForDiscoveryNotification() fills in.
+      if (!NciActivation::sanitize(buf, n, sizeof(buf))) {
+        waitTagErrors++;
+        continue; // lengths setInfo() cannot hold: not a usable activation
+      }
       RfIntf_t rfIntf;
       memset(&rfIntf, 0, sizeof(rfIntf));
       rfIntf.Interface = buf[4];
@@ -249,9 +272,23 @@ bool NfcController::waitForTag(uint16_t timeoutMs) {
   return false; // the deadline expired: the card is not there
 }
 
+void NfcController::waitForRemoval(void (*idle)()) {
+  uint8_t misses = 0;
+  while (misses < REMOVAL_MISSES_TO_CONFIRM) {
+    const uint32_t start = millis();
+    while (millis() - start < REMOVAL_PROBE_INTERVAL_MS) {
+      idle();
+      delay(1);
+    }
+    const bool present = reset() && waitForTag(REMOVAL_PROBE_TIMEOUT_MS);
+    misses = present ? 0 : misses + 1;
+  }
+}
+
 bool NfcController::readerTransceive(uint8_t *cmd, uint8_t cmdLen,
                                      uint8_t *resp, uint8_t *respLen,
                                      uint16_t timeoutMs) {
+  BoardWatchdog::alive();
   _nfc.cardModeSend(cmd, cmdLen);
 
   // Reproduce the known-good legacy reader exchange (host_Relay_NFC seekTrack2,

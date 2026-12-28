@@ -128,3 +128,17 @@ jobs:
           files: |
             dist/*.uf2
             dist/descriptions.json
+
+  # Prueba en PC de la validación de tramas NCI: no necesita la placa.
+  nci-activation-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: NCI activation bounds test (ASan + UBSan)
+        run: |
+          g++ -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Icore/src core/tests/nci_activation_test.cpp \
+            -o "$RUNNER_TEMP/nci_activation_test"
+          "$RUNNER_TEMP/nci_activation_test"
