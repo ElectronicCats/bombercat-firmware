@@ -39,8 +39,13 @@ void BomberCatControl::poll() {
         continue; // ignore empty lines / bare CR-LF
       }
       _buf[_len] = '\0';
-      dispatch(_buf);
+      // A long sketch command calls poll() again while it runs. Dispatch a copy
+      // and release _buf first, or the next line would be appended to this one
+      // and run the same command again.
+      char line[LINE_MAX];
+      memcpy(line, _buf, _len + 1);
       _len = 0;
+      dispatch(line);
       continue;
     }
     if (_overflow) {
@@ -153,8 +158,13 @@ void BomberCatControl::dispatch(char *line) {
       startIdentify();
     }
     ok();
+  } else if (_inCommand) {
+    err("busy"); // a sketch command is still running: only the built-ins nest
   } else {
-    if (_cb.command == nullptr || !_cb.command(verb, args)) {
+    _inCommand = true;
+    const bool handled = _cb.command != nullptr && _cb.command(verb, args);
+    _inCommand = false;
+    if (!handled) {
       _io.print("-ERR unknown command ");
       _io.println(verb);
     }

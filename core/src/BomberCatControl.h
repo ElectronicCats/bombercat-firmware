@@ -51,6 +51,8 @@ public:
     // Verbo no reconocido por el REPL base. El sketch responde por su cuenta
     // (debe emitir SU PROPIO terminador +OK/-ERR) y devuelve true.
     // Devolver false -> el REPL emite "-ERR unknown command".
+    // Si el comando es largo puede llamar a poll() mientras espera: ahí solo se
+    // atienden ping/info/identify; cualquier otro verbo recibe "-ERR busy".
     bool (*command)(const char *verb, char *args) = nullptr;
   };
 
@@ -111,6 +113,7 @@ private:
   char _buf[LINE_MAX];
   size_t _len = 0;
   bool _overflow = false;
+  bool _inCommand = false; // inside Callbacks::command
 
   uint32_t _identifyUntil = 0; // 0 = not identifying
   uint32_t _identifyNext = 0;  // next LED toggle (millis)
