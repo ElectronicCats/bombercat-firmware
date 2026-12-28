@@ -28,6 +28,7 @@
 
 #include "Electroniccats_PN7150.h"
 #include "arduino_secrets.h"
+#include <BoardWatchdog.h> // from BomberCatCore (core/src)
 #include <BomberCatControl.h> // from BomberCatCore (core/src; shared ping/info replies)
 #include <GpioUtils.h> // from BomberCatCore (core/src)
 #include <HexUtils.h>
@@ -39,7 +40,7 @@
 
 // #define DEBUG
 #define SERIALCOMMAND_HARDWAREONLY
-#define BOMBERCAT_FW_VERSION "1.2.0.0"
+#define BOMBERCAT_FW_VERSION "1.2.0.1"
 #define PERIOD 10000
 #define HOST 0
 #define HMAX 42
@@ -732,6 +733,8 @@ void bc_identify() {
 }
 
 void setup() {
+  BoardWatchdog::begin(); // reset the board if it hits a fatal fault
+
   pinMode(L1, OUTPUT);
   pinMode(NPIN, INPUT_PULLUP);
 

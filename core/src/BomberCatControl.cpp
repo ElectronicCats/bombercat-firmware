@@ -8,6 +8,8 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "BoardWatchdog.h"
+
 static const uint32_t IDENTIFY_DURATION_MS = 2000;
 static const uint32_t IDENTIFY_PERIOD_MS = 150;
 
@@ -16,12 +18,14 @@ BomberCatControl::BomberCatControl(Stream &io, const char *fwVersion,
     : _io(io), _fw(fwVersion), _name(fwName) {}
 
 void BomberCatControl::begin() {
+  BoardWatchdog::begin();
   _len = 0;
   _overflow = false;
   ok("bombercat ready");
 }
 
 void BomberCatControl::poll() {
+  BoardWatchdog::alive();
   while (_io.available() > 0) {
     char c = (char)_io.read();
     if (c == '\n' || c == '\r') {
@@ -35,8 +39,13 @@ void BomberCatControl::poll() {
         continue; // ignore empty lines / bare CR-LF
       }
       _buf[_len] = '\0';
-      dispatch(_buf);
+      // A long sketch command calls poll() again while it runs. Dispatch a copy
+      // and release _buf first, or the next line would be appended to this one
+      // and run the same command again.
+      char line[LINE_MAX];
+      memcpy(line, _buf, _len + 1);
       _len = 0;
+      dispatch(line);
       continue;
     }
     if (_overflow) {
@@ -49,6 +58,19 @@ void BomberCatControl::poll() {
     _buf[_len++] = c;
   }
   driveIdentify(); // advance an armed blink (no-op when idle / using callback)
+}
+
+static const char *hwErrorState() { return "hw-error"; }
+
+void BomberCatControl::serveFault(const char *msg) {
+  _cb = Callbacks(); // the sketch's own verbs need the hardware that failed
+  _cb.state = hwErrorState;
+  _io.println(msg);
+  begin();
+  for (;;) {
+    poll();
+    delay(1);
+  }
 }
 
 // --- Response helpers ------------------------------------------------------
@@ -136,8 +158,13 @@ void BomberCatControl::dispatch(char *line) {
       startIdentify();
     }
     ok();
+  } else if (_inCommand) {
+    err("busy"); // a sketch command is still running: only the built-ins nest
   } else {
-    if (_cb.command == nullptr || !_cb.command(verb, args)) {
+    _inCommand = true;
+    const bool handled = _cb.command != nullptr && _cb.command(verb, args);
+    _inCommand = false;
+    if (!handled) {
       _io.print("-ERR unknown command ");
       _io.println(verb);
     }

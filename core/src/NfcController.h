@@ -79,6 +79,16 @@ public:
   // chip did not come back on I²C. A failed re-arm is NOT "the card left".
   uint32_t resetFailures = 0;
 
+  // Wait until the card leaves the field, calling `idle` (typically the
+  // sketch's control.poll()) between bounded probes. Replaces the library's
+  // waitForTagRemoval(), which keeps the REPL silent for as long as the card
+  // sits on the reader. Same probe and timings as MifareClassic's
+  // pollCardRemoval(). Discovery is re-armed on return.
+  void waitForRemoval(void (*idle)());
+  static const uint32_t REMOVAL_PROBE_INTERVAL_MS = 500;
+  static const uint16_t REMOVAL_PROBE_TIMEOUT_MS = 1500;
+  static const uint8_t REMOVAL_MISSES_TO_CONFIRM = 3;
+
   // --- Reader role -------------------------------------------------------
   // Send `cmd` into the RF field and wait for the tag's response frame into
   // `resp` (`respLen` set to the length). Returns false if the first data

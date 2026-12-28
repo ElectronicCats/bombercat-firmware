@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "BoardWatchdog.h"
 #include "Log.h"
 
 SerialControl::SerialControl(Stream &io, ConfigStore &store, RelayConfig &cfg,
@@ -17,12 +18,14 @@ SerialControl::SerialControl(Stream &io, ConfigStore &store, RelayConfig &cfg,
       _name(fwName) {}
 
 void SerialControl::begin() {
+  BoardWatchdog::begin();
   _len = 0;
   _overflow = false;
   ok("bombercat ready");
 }
 
 void SerialControl::poll() {
+  BoardWatchdog::alive();
   while (_io.available() > 0) {
     char c = (char)_io.read();
     if (c == '\n' || c == '\r') {

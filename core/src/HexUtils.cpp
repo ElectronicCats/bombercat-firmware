@@ -77,4 +77,11 @@ void toCompact(const uint8_t *data, size_t len, char *out) {
   out[len * 2] = '\0';
 }
 
+void toCompact(const uint8_t *data, size_t len, char *out, size_t outSize) {
+  if (outSize == 0)
+    return;
+  size_t maxLen = (outSize - 1) / 2;
+  toCompact(data, len < maxLen ? len : maxLen, out);
+}
+
 } // namespace HexUtils
