@@ -23,6 +23,21 @@ env:
   BOARDS_INDEX_URL: https://raw.githubusercontent.com/ElectronicCats/Arduino_Boards_Index/master/package_electroniccats_index.json
 
 jobs:
+  # Pruebas en PC del core: no necesitan arduino-cli ni la placa.
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: EMV bounds test (ASan + UBSan)
+        run: |
+          g++ -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Icore/tests/stub -Icore/src \
+            core/tests/emv_bounds_test.cpp core/src/EmvKernel.cpp \
+            core/src/HexUtils.cpp -o "$RUNNER_TEMP/emv_bounds_test"
+          "$RUNNER_TEMP/emv_bounds_test"
+
   build:
     runs-on: ubuntu-latest
     steps:
