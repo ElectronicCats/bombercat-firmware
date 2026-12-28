@@ -444,9 +444,8 @@ void setup() {
 
   Serial.println("Initializing...");
   if (!nfc.beginReaderMode()) {
-    Serial.println("Error while setting up reader mode, check connections!");
-    while (1)
-      ;
+    control.serveFault(
+        "Error while setting up reader mode, check connections!");
   }
   Serial.println("Waiting for a Mifare Classic card...");
 

@@ -781,7 +781,9 @@ static bool runEmvFlowOnce(uint64_t amountCents) {
   if (!qvsdc && aflP && aflL >= 4) {
     for (int i = 0; i + 3 < aflL; i += 4) {
       uint8_t sfi = (aflP[i] >> 3), from = aflP[i + 1], to = aflP[i + 2];
-      for (uint8_t r = from; r <= to; r++) {
+      // int, no uint8_t: con to = 0xFF un uint8_t nunca supera el límite y el
+      // bucle no termina (la tarjeta elige `to`).
+      for (int r = from; r <= to; r++) {
         uint8_t rr[EMV_RESP_CAP];
         uint16_t rl = 0;
         if (!readRecord(sfi, r, rr, rl) || rl < 2)
@@ -1836,7 +1838,7 @@ static void handleTest(WiFiClient &client, const String &id) {
     if (aflP && aflL >= 4) {
       for (int i = 0; i + 3 < aflL; i += 4) {
         uint8_t sfi = (aflP[i] >> 3), from = aflP[i + 1], to = aflP[i + 2];
-        for (uint8_t r = from; r <= to; r++) {
+        for (int r = from; r <= to; r++) {
           uint8_t rr[EMV_RESP_CAP];
           uint16_t rl = 0;
           if (readRecord(sfi, r, rr, rl) && rl > 2)
@@ -2294,7 +2296,7 @@ static void handleTest(WiFiClient &client, const String &id) {
     if (aflP && aflL >= 4) {
       for (int i = 0; i + 3 < aflL && !cvmP; i += 4) {
         uint8_t sfi = (aflP[i] >> 3), from = aflP[i + 1], to = aflP[i + 2];
-        for (uint8_t r = from; r <= to && !cvmP; r++) {
+        for (int r = from; r <= to && !cvmP; r++) {
           uint8_t rr[EMV_RESP_CAP];
           uint16_t rl = 0;
           if (readRecord(sfi, r, rr, rl)) {
@@ -2482,7 +2484,7 @@ static void handleTest(WiFiClient &client, const String &id) {
     if (aflP && aflL >= 4) {
       for (int i = 0; i + 3 < aflL; i += 4) {
         uint8_t sfi = (aflP[i] >> 3), from = aflP[i + 1], to = aflP[i + 2];
-        for (uint8_t r = from; r <= to; r++) {
+        for (int r = from; r <= to; r++) {
           uint8_t rr[EMV_RESP_CAP];
           uint16_t rl = 0;
           if (!readRecord(sfi, r, rr, rl))

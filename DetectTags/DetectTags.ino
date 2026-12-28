@@ -17,6 +17,7 @@
 #include "Electroniccats_PN7150.h"
 #include <BomberCatControl.h>
 #include <HexUtils.h>
+#include <NfcController.h>
 #include <TagReader.h>
 
 #define BOMBERCAT_FW_VERSION "1.3.0.0"
@@ -25,11 +26,11 @@
 #define PN7150_VEN (13)
 #define PN7150_ADDR (0x28)
 
-Electroniccats_PN7150
-    nfc(PN7150_IRQ, PN7150_VEN, PN7150_ADDR,
-        PN7150); // creates a global NFC device interface object, attached to
-                 // pins 11 (IRQ) and 13 (VEN) and using the default I2C address
-                 // 0x28,specify PN7150 or PN7160 in constructor
+// NFC interface attached to pins 11 (IRQ) and 13 (VEN) on the default I2C
+// address 0x28; specify PN7150 or PN7160 in the constructor. `nfc` is the raw
+// library object inside it.
+NfcController nfcController(PN7150_IRQ, PN7150_VEN, PN7150_ADDR, PN7150);
+Electroniccats_PN7150 &nfc = nfcController.raw();
 
 // BomberCat serial-control REPL (ping/info/identify) so bombercat-tools can
 // discover and identify this board over USB serial.
@@ -48,22 +49,16 @@ void setup() {
 
   Serial.println("Initializing...");
   if (nfc.connectNCI()) { // Wake up the board
-    Serial.println("Error while setting up the mode, check connections!");
-    while (1)
-      ;
+    control.serveFault("Error while setting up the mode, check connections!");
   }
 
   if (nfc.configureSettings()) {
-    Serial.println("The Configure Settings is failed!");
-    while (1)
-      ;
+    control.serveFault("The Configure Settings is failed!");
   }
 
   // Read/Write mode as default
   if (nfc.configMode()) { // Set up the configuration mode
-    Serial.println("The Configure Mode is failed!!");
-    while (1)
-      ;
+    control.serveFault("The Configure Mode is failed!!");
   }
   nfc.startDiscovery(); // NCI Discovery mode
   Serial.println("Waiting for an Card ...");
@@ -85,12 +80,9 @@ void loop() {
     }
 
     Serial.println("Remove the Card");
-    // Blocking: PN7150 library's presenceCheck() loop has no callback/return
-    // point to poll() the control REPL from, so the CLI is unresponsive here
-    // until the tag is physically removed. Fixing this needs a change in the
-    // Electronic_Cats_PN7150 library itself (deferred, see
-    // IMPLEMENTATION_PLAN_ImproveDetectTags.md FW-3).
-    nfc.waitForTagRemoval();
+    // Not the library's waitForTagRemoval(): that one never returns while the
+    // card is there, so the CLI got no answer until it was lifted.
+    nfcController.waitForRemoval([] { control.poll(); });
     Serial.println("Card removed!");
 
     Serial.println("Restarting...");

@@ -595,6 +595,8 @@ void showPageContent(WiFiClient client, const char *pageContent) {
       ""); // Send a blank line to indicate the end of the page content
 }
 
+static const unsigned long HTTP_TIMEOUT_MS = 5000;
+
 void runServer() {
   WiFiClient client = server.available(); // listen for incoming clients
 
@@ -603,9 +605,12 @@ void runServer() {
     String currentLine =
         ""; // make a String to hold incoming data from the client
 
-    while (client.connected()) { // loop while the client's connected
-      if (client.available()) {  // if there's bytes to read from the client,
-        char c = client.read();  // read a byte, then
+    // Loop while the client's connected, but not forever: browsers open spare
+    // connections that send nothing, and those used to block loop() (and the
+    // CLI) until the browser closed them.
+    while (client.connected() && millis() - speedTestTime < HTTP_TIMEOUT_MS) {
+      if (client.available()) { // if there's bytes to read from the client,
+        char c = client.read(); // read a byte, then
         // debug.write(c);  // print it out the serial monitor
 
         if (c == '\n') { // if the byte is a newline character

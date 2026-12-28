@@ -92,29 +92,21 @@ void setup() {
   // full re-arm). connectNCI() is what pulses VEN and starts Wire, so it must
   // come first.
   if (nfc.connectNCI()) { // Wake up the board
-    Serial.println("Error while setting up the mode, check connections!");
-    while (1)
-      ;
+    control.serveFault("Error while setting up the mode, check connections!");
   }
 
   if (nfc.configureSettings()) {
-    Serial.println("The Configure Settings is failed!");
-    while (1)
-      ;
+    control.serveFault("The Configure Settings is failed!");
   }
 
   if (nfc.configMode()) {
-    Serial.println("The Configure Mode is failed!!");
-    while (1)
-      ;
+    control.serveFault("The Configure Mode is failed!!");
   }
   nfc.startDiscovery();
 
   // Switch the discovery role to EMULATION (arms the listen/CARD side).
   if (!nfc.setEmulationMode()) {
-    Serial.println("The Emulation Mode setup failed!");
-    while (1)
-      ;
+    control.serveFault("The Emulation Mode setup failed!");
   }
 
   // Re-arm discovery cleanly in the now-selected EMULATION mode. Mirrors the
@@ -123,19 +115,13 @@ void setup() {
   // configureSettings() once a protocol is latched, leaving the RF front-end
   // not cleanly in listen mode (no terminal can activate the emulated card).
   if (nfc.stopDiscovery()) {
-    Serial.println("The Stop Discovery is failed!");
-    while (1)
-      ;
+    control.serveFault("The Stop Discovery is failed!");
   }
   if (nfc.configureSettings()) {
-    Serial.println("The Configure Settings is failed!");
-    while (1)
-      ;
+    control.serveFault("The Configure Settings is failed!");
   }
   if (nfc.configMode()) {
-    Serial.println("The Configure Mode is failed!!");
-    while (1)
-      ;
+    control.serveFault("The Configure Mode is failed!!");
   }
   nfc.startDiscovery();
 

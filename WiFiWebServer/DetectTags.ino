@@ -31,30 +31,22 @@ void resetMode() { // Reset the configuration mode after each reading
   debug.println("Re-initializing...");
 
   if (nfc.connectNCI()) { // Wake up the board
-    debug.println("Error while setting up the mode, check connections!");
-    while (1)
-      ;
+    control.serveFault("Error while setting up the mode, check connections!");
   }
 
   if (nfc.getMode() == 1) {
     if (nfc.configureSettings()) {
-      debug.println("The Configure Settings is failed!");
-      while (1)
-        ;
+      control.serveFault("The Configure Settings is failed!");
     }
   } else if (nfc.getMode() == 2) {
     if (nfc.configureSettings(uidcf, uidlen)) {
-      debug.println("The Configure Settings is failed!");
-      while (1)
-        ;
+      control.serveFault("The Configure Settings is failed!");
     }
   }
 
   // Read/Write mode as default
   if (nfc.configMode()) { // Set up the configuration mode
-    debug.println("The Configure Mode is failed!!");
-    while (1)
-      ;
+    control.serveFault("The Configure Mode is failed!!");
   }
   nfc.startDiscovery(); // NCI Discovery mode
 }
@@ -200,21 +192,15 @@ void displayCardInfo() { // Funtion in charge to show the card/s in te field
 void setupNFC() {
   debug.println("Initializing NFC...");
   if (nfc.connectNCI()) { // Wake up the board
-    debug.println("Error while setting up the mode, check connections!");
-    while (1)
-      ;
+    control.serveFault("Error while setting up the mode, check connections!");
   }
 
   if (nfc.configureSettings()) {
-    debug.println("The Configure Settings is failed!");
-    while (1)
-      ;
+    control.serveFault("The Configure Settings is failed!");
   }
 
   if (nfc.configMode()) { // Set up the configuration mode
-    debug.println("The Configure Mode is failed!!");
-    while (1)
-      ;
+    control.serveFault("The Configure Mode is failed!!");
   }
 }
 
@@ -247,7 +233,7 @@ void detectTags() {
     }
 
     Serial.println("Remove the Card");
-    nfc.waitForTagRemoval();
+    nfcController.waitForRemoval([] { control.poll(); });
     debug.println("Card removed!");
     nfcDiscoverySuccess = true;
 
