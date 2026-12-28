@@ -27,6 +27,7 @@
 #ifndef BOMBERCAT_CORE_H
 #define BOMBERCAT_CORE_H
 
+#include "BoardWatchdog.h"
 #include "ConfigStore.h"
 #include "EmvKernel.h"
 #include "GpioUtils.h"

@@ -8,6 +8,8 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "BoardWatchdog.h"
+
 static const uint32_t IDENTIFY_DURATION_MS = 2000;
 static const uint32_t IDENTIFY_PERIOD_MS = 150;
 
@@ -16,12 +18,14 @@ BomberCatControl::BomberCatControl(Stream &io, const char *fwVersion,
     : _io(io), _fw(fwVersion), _name(fwName) {}
 
 void BomberCatControl::begin() {
+  BoardWatchdog::begin();
   _len = 0;
   _overflow = false;
   ok("bombercat ready");
 }
 
 void BomberCatControl::poll() {
+  BoardWatchdog::alive();
   while (_io.available() > 0) {
     char c = (char)_io.read();
     if (c == '\n' || c == '\r') {
@@ -49,6 +53,19 @@ void BomberCatControl::poll() {
     _buf[_len++] = c;
   }
   driveIdentify(); // advance an armed blink (no-op when idle / using callback)
+}
+
+static const char *hwErrorState() { return "hw-error"; }
+
+void BomberCatControl::serveFault(const char *msg) {
+  _cb = Callbacks(); // the sketch's own verbs need the hardware that failed
+  _cb.state = hwErrorState;
+  _io.println(msg);
+  begin();
+  for (;;) {
+    poll();
+    delay(1);
+  }
 }
 
 // --- Response helpers ------------------------------------------------------

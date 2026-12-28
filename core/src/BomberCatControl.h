@@ -68,6 +68,12 @@ public:
   // identify blink. Call once per loop(); never blocks.
   void poll();
 
+  // For a setup() that cannot go on (e.g. the PN7150 does not answer): print
+  // `msg` and keep serving ping/info/identify forever, with `info` reporting
+  // state "hw-error". Use it instead of `while (1);`, which leaves the host
+  // with a board that looks dead. Never returns.
+  void serveFault(const char *msg);
+
   // --- Public reply helpers -------------------------------------------------
   //
   // The +OK/-ERR/":key value" formatting the built-in verbs (and every

@@ -28,6 +28,7 @@
 
 #include "Electroniccats_PN7150.h"
 #include "arduino_secrets.h"
+#include <BoardWatchdog.h> // from BomberCatCore (core/src)
 #include <BomberCatControl.h> // from BomberCatCore (core/src; shared ping/info replies)
 #include <GpioUtils.h> // from BomberCatCore (core/src)
 #include <HexUtils.h>
@@ -732,6 +733,8 @@ void bc_identify() {
 }
 
 void setup() {
+  BoardWatchdog::begin(); // reset the board if it hits a fatal fault
+
   pinMode(L1, OUTPUT);
   pinMode(NPIN, INPUT_PULLUP);
 
