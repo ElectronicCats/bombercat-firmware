@@ -20,7 +20,7 @@
 #include <NfcController.h>
 #include <TagReader.h>
 
-#define BOMBERCAT_FW_VERSION "1.3.0.0"
+#define BOMBERCAT_FW_VERSION "1.3.0.1"
 
 #define PN7150_IRQ (11)
 #define PN7150_VEN (13)

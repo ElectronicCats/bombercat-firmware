@@ -40,7 +40,7 @@
 
 // #define DEBUG
 #define SERIALCOMMAND_HARDWAREONLY
-#define BOMBERCAT_FW_VERSION "1.2.0.0"
+#define BOMBERCAT_FW_VERSION "1.2.0.1"
 #define PERIOD 10000
 #define HOST 0
 #define HMAX 42
