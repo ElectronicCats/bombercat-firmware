@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 // EmvKernel — pure, transport-independent EMV L2 contactless codec.
@@ -51,10 +52,15 @@ void encodeAmount(uint64_t cents, uint8_t *out6);
 // Build DOL response data (`out`/`outLen`) for the DOL descriptor `dol`,
 // filling each requested tag from `tp`, the per-transaction unpredictable
 // number `un` (tag 9F37) and `isVisa` (gates whether tag 9F66/TTQ is
-// populated). Unknown tags are zero-filled to their requested length. Caps
-// output at 62 bytes, as the original did.
-void buildDolData(uint8_t *dol, int dolLen, uint8_t *out, uint8_t &outLen,
-                  uint64_t amountCents, const TerminalProfile &tp,
-                  const uint8_t un[4], bool isVisa);
+// populated). Unknown tags are zero-filled to their requested length.
+//
+// `dol` comes from the card, so it is untrusted: never writes more than
+// `outSize` bytes (at most 255, since `outLen` is a uint8_t). Returns false,
+// with `outLen` = 0, if the data does not fit or the descriptor is truncated;
+// the caller must not send the command in that case, because the card expects
+// exactly the length it asked for.
+bool buildDolData(const uint8_t *dol, int dolLen, uint8_t *out, size_t outSize,
+                  uint8_t &outLen, uint64_t amountCents,
+                  const TerminalProfile &tp, const uint8_t un[4], bool isVisa);
 
 } // namespace EmvKernel

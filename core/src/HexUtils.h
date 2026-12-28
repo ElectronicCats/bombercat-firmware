@@ -33,6 +33,10 @@ size_t decode(const char *hex, uint8_t *out, size_t maxLen);
 // size accordingly (at least len*2 + 1 bytes).
 void toCompact(const uint8_t *data, size_t len, char *out);
 
+// Same, but truncates to the whole bytes that fit in `outSize` chars, always
+// NUL-terminated. Use this one whenever `len` comes from a card.
+void toCompact(const uint8_t *data, size_t len, char *out, size_t outSize);
+
 // Parses a single hex digit ('0'-'9', 'A'-'F', 'a'-'f') into its value, or
 // -1 if the character is not a hex digit. Exposed because strict callers
 // (fixed-length field parsing) need byte-exact control that decode()'s

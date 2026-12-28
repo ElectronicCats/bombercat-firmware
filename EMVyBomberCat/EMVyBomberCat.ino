@@ -312,6 +312,10 @@ static uint32_t hwRand32() {
 // tope en vez de 256.
 static const uint16_t EMV_RESP_CAP = 264;
 
+// Máximo de datos de DOL (PDOL/CDOL1) que se arman para la tarjeta: es lo que
+// admite el campo "83 <len>" del GPO con longitud de un solo byte.
+static const uint8_t EMV_DOL_CAP = 127;
+
 static void drainNciFragments(uint8_t *resp, uint16_t &respLen) {
   for (int frag = 0; frag < 16 && respLen < EMV_RESP_CAP; frag++) {
     delay(10);
@@ -462,16 +466,19 @@ static bool selectAID(const uint8_t *aid, uint8_t aidLen, uint8_t *resp,
 
 static bool getProcessingOptions(uint8_t *fci, uint16_t fciLen, uint8_t *resp,
                                  uint16_t &len, uint64_t amountCents) {
-  uint8_t dolData[64];
+  uint8_t dolData[EMV_DOL_CAP];
   uint8_t dolLen = 0;
   int pdolLen = 0;
   uint8_t *pdol = EmvKernel::tlvFind(fci, fciLen - 2, 0x9F38, &pdolLen);
   if (pdol && pdolLen > 0) {
     bool isVisa = (strncmp(card.aidHex, "A00000000310", 12) == 0);
-    EmvKernel::buildDolData(pdol, pdolLen, dolData, dolLen, amountCents, TERM,
-                            card.un, isVisa);
+    if (!EmvKernel::buildDolData(pdol, pdolLen, dolData, sizeof(dolData),
+                                 dolLen, amountCents, TERM, card.un, isVisa)) {
+      Serial.println("# PDOL malformado o excede 127 bytes");
+      return false;
+    }
   }
-  uint8_t cmd[72];
+  uint8_t cmd[8 + EMV_DOL_CAP];
   cmd[0] = 0x80;
   cmd[1] = 0xA8;
   cmd[2] = 0x00;
@@ -493,12 +500,15 @@ static bool readRecord(uint8_t sfi, uint8_t rec, uint8_t *resp, uint16_t &len) {
 
 static bool generateAC(uint64_t amountCents, uint8_t *resp, uint16_t &len,
                        uint8_t p1 = 0x80) {
-  uint8_t cd[64];
+  uint8_t cd[EMV_DOL_CAP];
   uint8_t cdLen = 0;
   if (card.cdol1Len > 0) {
     bool isVisa = (strncmp(card.aidHex, "A00000000310", 12) == 0);
-    EmvKernel::buildDolData(card.cdol1, card.cdol1Len, cd, cdLen, amountCents,
-                            TERM, card.un, isVisa);
+    if (!EmvKernel::buildDolData(card.cdol1, card.cdol1Len, cd, sizeof(cd),
+                                 cdLen, amountCents, TERM, card.un, isVisa)) {
+      Serial.println("# CDOL1 malformado o excede 127 bytes");
+      return false;
+    }
   } else {
     uint8_t amtB[6];
     EmvKernel::encodeAmount(amountCents, amtB);
@@ -523,7 +533,7 @@ static bool generateAC(uint64_t amountCents, uint8_t *resp, uint16_t &len,
     cdLen += 4;
     cd[cdLen++] = TERM.type;
   }
-  uint8_t cmd[72];
+  uint8_t cmd[6 + EMV_DOL_CAP];
   cmd[0] = 0x80;
   cmd[1] = 0xAE;
   cmd[2] = p1;
@@ -545,7 +555,7 @@ static bool generateAC(uint64_t amountCents, uint8_t *resp, uint16_t &len,
   // diagnóstico.
   {
     char dhex[2 * sizeof(card.cdol1) + 1];
-    char cdhex[2 * 64 + 1];
+    char cdhex[2 * sizeof(cd) + 1];
     HexUtils::toCompact(card.cdol1, card.cdol1Len, dhex);
     HexUtils::toCompact(cd, cdLen, cdhex);
     char hdr[64];
@@ -697,7 +707,7 @@ static bool runEmvFlowOnce(uint64_t amountCents) {
     int t57l = 0;
     uint8_t *t57 = EmvKernel::tlvFind(gd, gdl, 0x57, &t57l);
     if (t57 && t57l > 0) {
-      HexUtils::toCompact(t57, t57l, card.track2);
+      HexUtils::toCompact(t57, t57l, card.track2, sizeof(card.track2));
       char *sep = strchr(card.track2, 'D');
       if (sep) {
         int pl = sep - card.track2;
@@ -714,7 +724,7 @@ static bool runEmvFlowOnce(uint64_t amountCents) {
       int ppl = 0;
       uint8_t *pp = EmvKernel::tlvFind(gd, gdl, 0x5A, &ppl);
       if (pp) {
-        HexUtils::toCompact(pp, ppl, card.pan);
+        HexUtils::toCompact(pp, ppl, card.pan, sizeof(card.pan));
         int l = strlen(card.pan);
         while (l > 0 && card.pan[l - 1] == 'F')
           card.pan[--l] = '\0';
@@ -904,7 +914,7 @@ static void releaseCard() { drainAndRearm(); }
 // ---------------------------------------------------------------------------
 static void buildWebJson(uint64_t amountCents) {
   JsonDocument doc;
-  char buf[70];
+  char buf[2 * sizeof(card.cdol1) + 1]; // el campo más largo es cdol1
   doc["ok"] = true;
   doc["pan"] = card.pan;
   doc["expiry"] = card.expiry;
@@ -1776,9 +1786,9 @@ static void handleTest(WiFiClient &client, const String &id) {
       int l = 0;
       uint8_t *p57 = EmvKernel::tlvFind(buf, blen, 0x57, &l);
       if (p57 && l > 0) {
-        HexUtils::toCompact(p57, l, card.track2);
+        HexUtils::toCompact(p57, l, card.track2, sizeof(card.track2));
         char *sep = strchr(card.track2, 'D');
-        if (sep) {
+        if (sep && sep - card.track2 < (int)sizeof(card.pan)) {
           int pl = sep - card.track2;
           memcpy(card.pan, card.track2, pl);
           card.pan[pl] = '\0';
@@ -1790,7 +1800,7 @@ static void handleTest(WiFiClient &client, const String &id) {
         int l2 = 0;
         uint8_t *p5A = EmvKernel::tlvFind(buf, blen, 0x5A, &l2);
         if (p5A && l2 > 0) {
-          HexUtils::toCompact(p5A, l2, card.pan);
+          HexUtils::toCompact(p5A, l2, card.pan, sizeof(card.pan));
           int n = strlen(card.pan);
           while (n > 0 && card.pan[n - 1] == 'F')
             card.pan[--n] = '\0';
@@ -1902,7 +1912,7 @@ static void handleTest(WiFiClient &client, const String &id) {
       uint8_t *ap = EmvKernel::tlvFind(resp, rLen - 2, 0x4F, &al);
       if (ap) {
         char h[34];
-        HexUtils::toCompact(ap, al, h);
+        HexUtils::toCompact(ap, al, h, sizeof(h));
         snprintf(detail, sizeof(detail), "AID en PPSE: %s", h);
         SLOGF("AID: %s", h);
       } else

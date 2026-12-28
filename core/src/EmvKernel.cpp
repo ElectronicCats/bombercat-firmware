@@ -95,82 +95,84 @@ void encodeAmount(uint64_t cents, uint8_t *out6) {
   }
 }
 
-void buildDolData(uint8_t *dol, int dolLen, uint8_t *out, uint8_t &outLen,
-                  uint64_t amountCents, const TerminalProfile &tp,
-                  const uint8_t un[4], bool isVisa) {
+bool buildDolData(const uint8_t *dol, int dolLen, uint8_t *out, size_t outSize,
+                  uint8_t &outLen, uint64_t amountCents,
+                  const TerminalProfile &tp, const uint8_t un[4], bool isVisa) {
   outLen = 0;
   uint8_t amtBytes[6];
   encodeAmount(amountCents, amtBytes);
+  uint8_t dateBcd[3];
+  for (int j = 0; j < 3; j++)
+    dateBcd[j] = (uint8_t)(((tp.txnDate[j * 2] - '0') << 4) |
+                           (tp.txnDate[j * 2 + 1] - '0'));
+
+  size_t used = 0;
   int i = 0;
-  while (i < dolLen && outLen < 62) {
-    uint16_t tag;
-    int tb;
-    if ((dol[i] & 0x1F) == 0x1F) {
-      tag = ((uint16_t)dol[i] << 8) | dol[i + 1];
-      tb = 2;
-    } else {
-      tag = dol[i];
-      tb = 1;
+  while (i < dolLen) {
+    uint16_t tag = dol[i++];
+    if ((tag & 0x1F) == 0x1F) {
+      if (i >= dolLen)
+        return false;
+      tag = (uint16_t)((tag << 8) | dol[i++]);
     }
-    i += tb;
-    uint8_t len = dol[i++];
+    if (i >= dolLen)
+      return false;
+    size_t n = dol[i++];          // width the card asks for
+    const uint8_t *src = nullptr; // nullptr => zero-fill
+    // Known tags are written at their own fixed width, whatever the card asks.
     switch (tag) {
     case 0x9F02:
-      memcpy(out + outLen, amtBytes, 6);
-      outLen += 6;
-      break;
-    case 0x9F03:
-      for (int j = 0; j < len; j++)
-        out[outLen++] = 0;
+      src = amtBytes;
+      n = sizeof(amtBytes);
       break;
     case 0x9F1A:
-      out[outLen++] = tp.country[0];
-      out[outLen++] = tp.country[1];
+      src = tp.country;
+      n = sizeof(tp.country);
       break;
     case 0x95:
-      for (int j = 0; j < 5; j++)
-        out[outLen++] = tp.tvr[j];
+      src = tp.tvr;
+      n = sizeof(tp.tvr);
       break;
     case 0x5F2A:
-      out[outLen++] = tp.currency[0];
-      out[outLen++] = tp.currency[1];
+      src = tp.currency;
+      n = sizeof(tp.currency);
       break;
     case 0x9A:
-      out[outLen++] =
-          (uint8_t)(((tp.txnDate[0] - '0') << 4) | (tp.txnDate[1] - '0'));
-      out[outLen++] =
-          (uint8_t)(((tp.txnDate[2] - '0') << 4) | (tp.txnDate[3] - '0'));
-      out[outLen++] =
-          (uint8_t)(((tp.txnDate[4] - '0') << 4) | (tp.txnDate[5] - '0'));
+      src = dateBcd;
+      n = sizeof(dateBcd);
       break;
     case 0x9C:
-      out[outLen++] = tp.txnType;
+      src = &tp.txnType;
+      n = 1;
       break;
     case 0x9F37:
-      memcpy(out + outLen, un, 4);
-      outLen += 4;
+      src = un;
+      n = 4;
       break;
     case 0x9F34:
-      memcpy(out + outLen, tp.cvmResults, 3);
-      outLen += 3;
+      src = tp.cvmResults;
+      n = sizeof(tp.cvmResults);
       break;
     case 0x9F35:
-      out[outLen++] = tp.type;
+      src = &tp.type;
+      n = 1;
       break;
-    case 0x9F66: {
-      if (isVisa)
-        memcpy(out + outLen, tp.ttq, 4);
-      else
-        memset(out + outLen, 0, 4);
-      outLen += 4;
+    case 0x9F66:
+      src = isVisa ? tp.ttq : nullptr;
+      n = sizeof(tp.ttq);
       break;
     }
-    default:
-      for (int j = 0; j < len; j++)
-        out[outLen++] = 0;
-      break;
-    }
+    // Compare the bytes about to be written, not the length the card declared.
+    if (n > outSize - used)
+      return false;
+    if (src)
+      memcpy(out + used, src, n);
+    else
+      memset(out + used, 0, n);
+    used += n;
   }
+  outLen = (uint8_t)used;
+  return true;
 }
 
 } // namespace EmvKernel
